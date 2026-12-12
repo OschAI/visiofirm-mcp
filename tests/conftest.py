@@ -56,6 +56,9 @@ def visiofirm():
     keys = subprocess.run([PYTHON, "-c", SETUP], env=env, capture_output=True, text=True, check=True)
     key, other_key = keys.stdout.split()[-2:]
     port = _free_port()
+    # The server's log goes to a file: an undrained pipe fills (download
+    # progress bars, warnings) and then blocks the server mid-request.
+    log = (cache / "server.log").open("wb")
     server = subprocess.Popen(
         [
             PYTHON,
@@ -72,7 +75,7 @@ def visiofirm():
         ],
         env=env,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+        stderr=log,
     )
     url = f"http://127.0.0.1:{port}"
     for _ in range(120):
@@ -82,7 +85,7 @@ def visiofirm():
         except httpx.HTTPError:
             pass
         if server.poll() is not None:
-            raise RuntimeError(server.stderr.read().decode())
+            raise RuntimeError((cache / "server.log").read_text(errors="replace"))
         time.sleep(0.5)
     else:
         server.kill()
@@ -100,4 +103,5 @@ def visiofirm():
         server.wait(timeout=15)
     except subprocess.TimeoutExpired:
         server.kill()
+    log.close()
     shutil.rmtree(cache, ignore_errors=True)
