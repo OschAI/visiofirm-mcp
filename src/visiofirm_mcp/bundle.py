@@ -64,7 +64,7 @@ def manifest(default_url: str = "http://localhost:8000") -> dict:
             "api_key": {
                 "type": "string",
                 "title": "API key",
-                "description": "From your VisioFirm profile page.",
+                "description": "An access token from Settings > Security in VisioFirm.",
                 "sensitive": True,
                 "required": True,
             },

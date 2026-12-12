@@ -29,7 +29,7 @@ pip install git+https://github.com/OschAI/visiofirm-mcp.git
 
 Once it is on PyPI, these become `uvx visiofirm-mcp` and `pip install visiofirm-mcp`.
 
-Create a token in VisioFirm (**Settings → Assistant → MCP**, or **Profile → Access tokens**), then
+Create a token in VisioFirm (**Settings → Assistant & MCP** connects agents for you, or **Settings → Security → Access tokens**), then
 register the server with your agents:
 
 ```bash
