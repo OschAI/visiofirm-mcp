@@ -1,0 +1,103 @@
+"""A real VisioFirm server for the tests, in a throwaway cache directory.
+
+The server runs in its own process with the Python that has VisioFirm
+installed (``VISIOFIRM_PYTHON``, default: this interpreter), so these tests
+exercise exactly what an MCP client would reach.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+PYTHON = os.environ.get("VISIOFIRM_PYTHON", sys.executable)
+
+SETUP = r"""
+import sys
+from visiofirm.models.user import create_user, generate_api_key, get_user_by_username, init_db
+init_db()
+for username in ("mcpuser", "other"):
+    create_user("M", "C", username, f"{username}@test.local", "pw", "acme")
+print(generate_api_key(get_user_by_username("mcpuser").id))
+print(generate_api_key(get_user_by_username("other").id))
+"""
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _png(seed: int) -> bytes:
+    import numpy as np
+    from PIL import Image
+
+    rng = np.random.default_rng(seed)
+    buffer = io.BytesIO()
+    Image.fromarray(rng.integers(0, 255, (160, 240, 3), dtype=np.uint8)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@pytest.fixture(scope="session")
+def visiofirm():
+    cache = Path(tempfile.mkdtemp(prefix="vf-mcp-tests-"))
+    env = {**os.environ, "VISIOFIRM_CACHE_DIR": str(cache)}
+    keys = subprocess.run([PYTHON, "-c", SETUP], env=env, capture_output=True, text=True, check=True)
+    key, other_key = keys.stdout.split()[-2:]
+    port = _free_port()
+    server = subprocess.Popen(
+        [
+            PYTHON,
+            "-m",
+            "visiofirm",
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--no-browser",
+            "--log-level",
+            "warning",
+        ],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    url = f"http://127.0.0.1:{port}"
+    for _ in range(120):
+        try:
+            if httpx.get(f"{url}/api/v1/health", timeout=1).status_code == 200:
+                break
+        except httpx.HTTPError:
+            pass
+        if server.poll() is not None:
+            raise RuntimeError(server.stderr.read().decode())
+        time.sleep(0.5)
+    else:
+        server.kill()
+        raise RuntimeError("VisioFirm did not start")
+
+    api = httpx.Client(base_url=f"{url}/api/v1", headers={"Authorization": f"Bearer {key}"}, timeout=60)
+    made = api.post("/projects", json={"name": "McpPlay", "setup_type": "Bounding Box", "classes": ["car", "person"]})
+    assert made.status_code == 201, made.text
+    files = [("files", (f"m{i}.png", _png(i), "image/png")) for i in range(3)]
+    assert api.post("/projects/McpPlay/images", files=files).json()["added"] == 3
+    yield {"url": url, "key": key, "other_key": other_key, "api": api, "project": "McpPlay", "env": env}
+    api.close()
+    server.terminate()
+    try:
+        server.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        server.kill()
+    shutil.rmtree(cache, ignore_errors=True)

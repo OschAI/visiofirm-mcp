@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "visiofirm-mcp"
+version = "0.1.0"
+description = "MCP server for VisioFirm: label computer-vision datasets from any AI agent."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.27"]
+keywords = ["mcp", "visiofirm", "annotation", "computer-vision", "agents"]
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=6"]
+test = ["pytest>=8", "mcp>=1.20", "PyYAML>=6"]
+
+[project.scripts]
+visiofirm-mcp = "visiofirm_mcp.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 120
