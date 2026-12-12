@@ -234,3 +234,71 @@ def test_bundle(tmp_path):
     assert json.loads(done.stdout)["result"]["serverInfo"]["name"] == "visiofirm", done.stderr
     del out
     assert Path(path).stat().st_size > 10_000
+
+
+# ------------------------------------------------------------------ uvx launcher
+def test_uvx_command_for_each_source(monkeypatch):
+    monkeypatch.delenv("VISIOFIRM_MCP_SOURCE", raising=False)
+    # Until the PyPI release, the default is the git repository, through --from.
+    assert registry.uvx_command() == ["uvx", "--from", registry.REPOSITORY, "visiofirm-mcp"]
+    # A PyPI name, with or without a version, runs directly.
+    assert registry.uvx_command("visiofirm-mcp") == ["uvx", "visiofirm-mcp"]
+    assert registry.uvx_command("visiofirm-mcp==0.2.0") == ["uvx", "visiofirm-mcp==0.2.0"]
+    assert registry.uvx_command("visiofirm-mcp@latest") == ["uvx", "visiofirm-mcp@latest"]
+    # Anything else goes through --from; the environment sets the default.
+    assert registry.uvx_command("/src/visiofirm-mcp") == ["uvx", "--from", "/src/visiofirm-mcp", "visiofirm-mcp"]
+    monkeypatch.setenv("VISIOFIRM_MCP_SOURCE", "visiofirm-mcp")
+    assert registry.uvx_command() == ["uvx", "visiofirm-mcp"]
+
+
+def test_snippets_use_uvx_and_install_uses_the_local_copy(home, capsys, monkeypatch):
+    monkeypatch.delenv("VISIOFIRM_MCP_SOURCE", raising=False)
+    assert main(["clients", "--json", "--url", URL, "--api-key", KEY]) == 0
+    listed = {c["id"]: c for c in json.loads(capsys.readouterr().out)}
+    assert f"-- uvx --from {registry.REPOSITORY} visiofirm-mcp" in listed["claude-code"]["snippet"]
+    desktop = json.loads(listed["claude-desktop"]["snippet"].split("\n", 1)[1])["mcpServers"]["visiofirm"]
+    assert desktop["command"] == "uvx" and desktop["args"][-1] == "visiofirm-mcp"
+
+    assert main(["clients", "--json", "--url", URL, "--api-key", KEY, "--source", "visiofirm-mcp"]) == 0
+    listed = {c["id"]: c for c in json.loads(capsys.readouterr().out)}
+    assert listed["claude-code"]["snippet"].endswith("-- uvx visiofirm-mcp")
+
+    # install writes the copy installed here unless asked for uvx.
+    (home / ".qwen").mkdir()
+    assert main(["install", "qwen-code", "--url", URL, "--api-key", KEY]) == 0
+    entry = json.loads((home / ".qwen/settings.json").read_text())["mcpServers"]["visiofirm"]
+    assert entry["command"] != "uvx"
+    if shutil.which("uvx"):
+        assert main(["install", "qwen-code", "--url", URL, "--api-key", KEY, "--launcher", "uvx"]) == 0
+        entry = json.loads((home / ".qwen/settings.json").read_text())["mcpServers"]["visiofirm"]
+        assert entry["command"] == "uvx" and entry["args"] == ["--from", registry.REPOSITORY, "visiofirm-mcp"]
+
+
+def test_install_with_uvx_refuses_when_uv_is_missing(home, monkeypatch, capsys):
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    (home / ".qwen").mkdir()
+    assert main(["install", "qwen-code", "--url", URL, "--api-key", KEY, "--launcher", "uvx"]) == 2
+    assert "uvx is not installed" in capsys.readouterr().err
+    assert not (home / ".qwen/settings.json").exists()
+
+
+@pytest.mark.skipif(not shutil.which("uvx"), reason="uv not installed")
+def test_uvx_really_runs_the_server_from_git(tmp_path):
+    """The same mechanism as the published snippet, against this repository's
+    own git history (a git+file URL), so it runs before the repo is public."""
+    repo = Path(__file__).resolve().parents[1]
+    if not (repo / ".git").exists():
+        pytest.skip("not a git checkout")
+    argv = registry.uvx_command(f"git+file://{repo}")
+    done = subprocess.run(
+        [*argv, "--version"],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env={**os.environ, "UV_CACHE_DIR": str(tmp_path / "uv-cache")},
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-800:]
+    from visiofirm_mcp import __version__
+
+    assert done.stdout.strip() == __version__

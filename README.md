@@ -13,9 +13,21 @@ new tools without updating this package.
 
 ## Install
 
+Nothing needs installing beforehand: agents start the server with [uvx](https://docs.astral.sh/uv/),
+which fetches it on first use and caches it. You only need `uv` itself
+(`curl -LsSf https://astral.sh/uv/install.sh | sh`, or `pip install uv`).
+
 ```bash
-pip install visiofirm-mcp        # or run it without installing: uvx visiofirm-mcp
+uvx --from git+https://github.com/OschAI/visiofirm-mcp.git visiofirm-mcp --version
 ```
+
+To install it instead, or to use the `visiofirm-mcp` command below:
+
+```bash
+pip install git+https://github.com/OschAI/visiofirm-mcp.git
+```
+
+Once it is on PyPI, these become `uvx visiofirm-mcp` and `pip install visiofirm-mcp`.
 
 Create a token in VisioFirm (**Settings → Assistant → MCP**, or **Profile → Access tokens**), then
 register the server with your agents:
@@ -49,6 +61,11 @@ this for you with one click per agent.
 | LM Studio | `lm-studio` | `~/.lmstudio/mcp.json` |
 | VS Code | `vscode` | `code --add-mcp` |
 
+`install` registers the copy installed on this machine; `--launcher uvx` registers the uvx command
+instead. The snippets `clients` prints, and those VisioFirm shows, use uvx, since they are meant for
+machines where nothing is installed yet. `--source` (or `VISIOFIRM_MCP_SOURCE`) says where uvx gets the
+server: a PyPI name, a git URL or a path.
+
 Config files are backed up before they are changed. `visiofirm-mcp install <id> --dry-run` prints what
 would be written instead, and `visiofirm-mcp uninstall <id>` removes the entry again.
 
@@ -56,9 +73,12 @@ Anything else that speaks MCP works with the generic stdio form:
 
 ```json
 { "mcpServers": { "visiofirm": {
-    "command": "visiofirm-mcp",
+    "command": "uvx",
+    "args": ["--from", "git+https://github.com/OschAI/visiofirm-mcp.git", "visiofirm-mcp"],
     "env": { "VISIOFIRM_URL": "http://localhost:8000", "VISIOFIRM_API_KEY": "vfp_..." } } } }
 ```
+
+With the package installed, `"command": "visiofirm-mcp"` and no `args` works as well.
 
 ### Claude Desktop, one click
 
@@ -88,6 +108,7 @@ public HTTPS address and OAuth, which VisioFirm Enterprise provides; the server 
 | `--url` | `VISIOFIRM_URL` | VisioFirm base URL (default `http://localhost:8000`) |
 | `--api-key` | `VISIOFIRM_API_KEY` | API key or access token |
 | `--project` | `VISIOFIRM_PROJECT` | Default project, so tools need not name it |
+| `--source` | `VISIOFIRM_MCP_SOURCE` | Where uvx gets the server (default: this repository) |
 | | `VISIOFIRM_MCP_LOG` | Log level on stderr (default `WARNING`) |
 
 ## Development

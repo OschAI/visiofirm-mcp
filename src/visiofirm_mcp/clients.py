@@ -59,8 +59,35 @@ class Launch:
         return self.url is not None
 
 
+# Where uvx (and pip) get the server from. A plain package name means PyPI.
+# Until visiofirm-mcp is published there, the default is its git repository;
+# after the first PyPI release this becomes PACKAGE.
+PACKAGE = "visiofirm-mcp"
+REPOSITORY = "git+https://github.com/OschAI/visiofirm-mcp.git"
+DEFAULT_SOURCE = REPOSITORY
+SOURCE_ENV = "VISIOFIRM_MCP_SOURCE"
+LAUNCHERS = ("local", "uvx")
+
+
+def source() -> str:
+    return os.environ.get(SOURCE_ENV) or DEFAULT_SOURCE
+
+
+def uvx_command(origin: str | None = None) -> list[str]:
+    """Run the server through uvx, which fetches and caches it on first use.
+
+    A PyPI name (``visiofirm-mcp``, ``visiofirm-mcp==0.2.0``) is run directly;
+    anything else (a git URL, a path, a wheel) through ``--from``.
+    """
+    origin = origin or source()
+    name = origin.split("==")[0].split(">=")[0].split("@")[0].strip()
+    if name == PACKAGE:
+        return ["uvx", origin]
+    return ["uvx", "--from", origin, PACKAGE]
+
+
 def server_command() -> list[str]:
-    """The best way to start this server on this machine."""
+    """The best way to start the copy installed on this machine."""
     found = shutil.which("visiofirm-mcp")
     if found:
         return [found]
@@ -70,10 +97,26 @@ def server_command() -> list[str]:
     return [sys.executable, "-m", "visiofirm_mcp"]
 
 
-def launch_for(url: str, api_key: str, *, project: str | None = None, remote_url: str | None = None) -> Launch:
+def launch_for(
+    url: str,
+    api_key: str,
+    *,
+    project: str | None = None,
+    remote_url: str | None = None,
+    launcher: str = "local",
+    origin: str | None = None,
+) -> Launch:
+    """How a client should start the server.
+
+    ``local`` runs the copy installed here: right for registering agents on
+    this machine. ``uvx`` fetches it on first use: right for a snippet that
+    will be pasted on another machine, where nothing is installed yet.
+    """
     if remote_url:
         return Launch("", [], {}, url=remote_url, headers={"Authorization": f"Bearer {api_key}"})
-    argv = server_command()
+    if launcher not in LAUNCHERS:
+        raise ValueError(f"launcher must be one of {', '.join(LAUNCHERS)}")
+    argv = uvx_command(origin) if launcher == "uvx" else server_command()
     env = {"VISIOFIRM_URL": url, "VISIOFIRM_API_KEY": api_key}
     if project:
         env["VISIOFIRM_PROJECT"] = project

@@ -11,6 +11,11 @@
 
 Settings come from flags or ``VISIOFIRM_URL``, ``VISIOFIRM_API_KEY`` and
 ``VISIOFIRM_PROJECT`` (a default project, so tools need not name it).
+
+Snippets (``clients``) start the server with ``uvx``, which fetches it on
+first use, since they are meant for machines where nothing is installed yet.
+``install`` registers the copy installed here; ``--launcher uvx`` uses uvx
+instead. ``--source`` (or ``VISIOFIRM_MCP_SOURCE``) says where uvx gets it.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -38,6 +44,21 @@ def _common(parser: argparse.ArgumentParser) -> None:
         "--project",
         default=os.environ.get("VISIOFIRM_PROJECT") or None,
         help="Default project for tools (env VISIOFIRM_PROJECT).",
+    )
+
+
+def _launcher(parser: argparse.ArgumentParser, *, default: str) -> None:
+    parser.add_argument(
+        "--launcher",
+        choices=("local", "uvx"),
+        default=default,
+        help=f"How the agent starts the server: the copy installed here, or uvx (default: {default}).",
+    )
+    parser.add_argument(
+        "--source",
+        default=None,
+        help="Where uvx gets the server: a PyPI name, a git URL or a path "
+        "(env VISIOFIRM_MCP_SOURCE; default: the visiofirm-mcp repository).",
     )
 
 
@@ -63,6 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     _common(clients)
     clients.add_argument("--json", action="store_true")
     clients.add_argument("--remote-url", help="Show snippets for a remote HTTP server instead of stdio.")
+    _launcher(clients, default="uvx")
 
     install = sub.add_parser("install", help="Register this server with an agent.")
     _common(install)
@@ -71,6 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--remote-url", help="Point the client at a remote visiofirm-mcp HTTP server.")
     install.add_argument("--dry-run", action="store_true", help="Print what would be done.")
     install.add_argument("--json", action="store_true")
+    _launcher(install, default="local")
 
     uninstall = sub.add_parser("uninstall", help="Remove this server from an agent.")
     uninstall.add_argument("client")
@@ -120,7 +143,20 @@ def _install(args: argparse.Namespace) -> int:
     if not args.remote_url and not args.api_key:
         print("Set VISIOFIRM_API_KEY (or --api-key) first; get one from your VisioFirm profile.", file=sys.stderr)
         return 2
-    launch = registry.launch_for(args.url, args.api_key or "", project=args.project, remote_url=args.remote_url)
+    if args.launcher == "uvx" and not args.remote_url and not args.dry_run and not shutil.which("uvx"):
+        print(
+            "uvx is not installed here: install uv (https://docs.astral.sh/uv/) or use --launcher local.",
+            file=sys.stderr,
+        )
+        return 2
+    launch = registry.launch_for(
+        args.url,
+        args.api_key or "",
+        project=args.project,
+        remote_url=args.remote_url,
+        launcher=args.launcher,
+        origin=args.source,
+    )
     targets = [c for c in registry.clients() if c.detect()] if args.all else [registry.find(args.client)]
     if not targets:
         print("No supported MCP client detected on this machine.", file=sys.stderr)
@@ -187,7 +223,12 @@ def main(argv: list[str] | None = None) -> int:
         from visiofirm_mcp import clients as registry
 
         launch = registry.launch_for(
-            args.url, args.api_key or "<API_KEY>", project=args.project, remote_url=args.remote_url
+            args.url,
+            args.api_key or "<API_KEY>",
+            project=args.project,
+            remote_url=args.remote_url,
+            launcher=args.launcher,
+            origin=args.source,
         )
         found = registry.describe(launch)
         if args.json:
