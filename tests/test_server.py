@@ -99,6 +99,16 @@ def test_stdio_tools_end_to_end(visiofirm):
     assert any(s["channel"] == "mcp" for s in sessions)
 
 
+def test_probe_opens_no_session(visiofirm):
+    before = len(visiofirm["api"].get("/agent/sessions").json())
+
+    async def body(session, init):
+        await session.list_tools()
+
+    run(_with_stdio(visiofirm, body))
+    assert len(visiofirm["api"].get("/agent/sessions").json()) == before
+
+
 def test_default_project(visiofirm):
     async def body(session, init):
         tools = (await session.list_tools()).tools

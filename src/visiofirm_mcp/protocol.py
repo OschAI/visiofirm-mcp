@@ -81,6 +81,10 @@ class Session:
 
     def m_notifications_initialized(self, params: dict[str, Any]) -> None:
         self.initialized = True
+
+    def _ensure_session(self) -> None:
+        """Open the VisioFirm agent session on the first tool call, not at connect:
+        clients probe servers (``mcp list``, health checks) without doing anything."""
         if self.track_session and self.visiofirm.session_id is None:
             client = self.client_info.get("name") or "MCP client"
             self.visiofirm.start_session(f"MCP: {client}", self.default_project)
@@ -105,6 +109,7 @@ class Session:
         arguments = dict(params.get("arguments") or {})
         if self.default_project and "project" not in arguments and name != "list_projects":
             arguments["project"] = self.default_project
+        self._ensure_session()
         try:
             result = self.visiofirm.call(name, arguments)
         except BridgeError as exc:
