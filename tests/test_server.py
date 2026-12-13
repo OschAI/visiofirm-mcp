@@ -116,6 +116,13 @@ def test_default_project(visiofirm):
         assert "project" not in listing.input_schema.get("required", [])
         out = await session.call_tool("list_images", {})
         assert "m1.png" in out.content[0].text
+        # A tool without a project argument is not handed the default one.
+        made = await session.call_tool(
+            "create_project", {"name": "FromMcp", "setup_type": "Bounding Box", "classes": ["car"]}
+        )
+        assert not made.is_error, made.content[0].text
+        balance = await session.call_tool("class_balance", {})
+        assert not balance.is_error and "imbalance_ratio" in balance.content[0].text
 
     run(_with_stdio(visiofirm, body, VISIOFIRM_PROJECT=visiofirm["project"]))
 

@@ -40,6 +40,8 @@ class Session:
     initialized: bool = False
     default_project: str | None = None
     track_session: bool = True
+    # Tools whose schema has a ``project`` argument: only those get the default project.
+    project_tools: set[str] | None = None
 
     # ----------------------------------------------------------- dispatch
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
@@ -96,18 +98,14 @@ class Session:
         return {}
 
     def m_tools_list(self, params: dict[str, Any]) -> dict[str, Any]:
-        try:
-            tools = self.visiofirm.tools()
-        except BridgeError as exc:
-            raise RuntimeError(str(exc)) from exc
-        return {"tools": [self._tool(t) for t in tools]}
+        return {"tools": [self._tool(t) for t in self._catalogue()]}
 
     def m_tools_call(self, params: dict[str, Any]) -> dict[str, Any]:
         name = params.get("name")
         if not isinstance(name, str):
             raise InvalidParams("tools/call needs a tool name")
         arguments = dict(params.get("arguments") or {})
-        if self.default_project and "project" not in arguments and name != "list_projects":
+        if self.default_project and "project" not in arguments and name in self._project_tools():
             arguments["project"] = self.default_project
         self._ensure_session()
         try:
@@ -127,6 +125,22 @@ class Session:
         return out
 
     # ------------------------------------------------------------ helpers
+    def _catalogue(self) -> list[dict[str, Any]]:
+        try:
+            tools = self.visiofirm.tools()
+        except BridgeError as exc:
+            raise RuntimeError(str(exc)) from exc
+        self.project_tools = {
+            t["name"] for t in tools if "project" in (t.get("input_schema") or {}).get("properties", {})
+        }
+        return tools
+
+    def _project_tools(self) -> set[str]:
+        """Read from the catalogue: a tool such as create_project must not be handed one."""
+        if self.project_tools is None:
+            self._catalogue()
+        return self.project_tools or set()
+
     def _tool(self, tool: dict[str, Any]) -> dict[str, Any]:
         schema = tool.get("input_schema") or {"type": "object", "properties": {}}
         if self.default_project and "project" in schema.get("properties", {}):
