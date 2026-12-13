@@ -10,7 +10,7 @@ already use: Claude Code, Codex, Gemini CLI, Cursor, VS Code and any other
 [MCP](https://modelcontextprotocol.io) client.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/OschAI/visiofirm-mcp/v0.1.1/docs/demo.webp" alt="Connecting an agent to VisioFirm over MCP, then labelling an image from Claude Code" width="900">
+  <img src="https://raw.githubusercontent.com/OschAI/visiofirm-mcp/main/docs/demo.webp" alt="Connecting an agent to VisioFirm over MCP, then labelling an image from Claude Code" width="900">
 </p>
 
 - **Sees what it labels.** Images come back with their boxes drawn and numbered.
