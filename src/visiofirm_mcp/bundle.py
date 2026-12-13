@@ -70,7 +70,7 @@ def manifest(default_url: str = "http://localhost:8000") -> dict:
             },
             "project": {"type": "string", "title": "Default project (optional)", "default": "", "required": False},
         },
-        "compatibility": {"platforms": ["darwin", "win32", "linux"], "runtimes": {"python": ">=3.10"}},
+        "compatibility": {"platforms": ["darwin", "win32", "linux"], "runtimes": {"python": ">=3.11"}},
     }
 
 

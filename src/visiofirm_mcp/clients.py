@@ -60,11 +60,9 @@ class Launch:
 
 
 # Where uvx (and pip) get the server from. A plain package name means PyPI.
-# Until visiofirm-mcp is published there, the default is its git repository;
-# after the first PyPI release this becomes PACKAGE.
 PACKAGE = "visiofirm-mcp"
 REPOSITORY = "git+https://github.com/OschAI/visiofirm-mcp.git"
-DEFAULT_SOURCE = REPOSITORY
+DEFAULT_SOURCE = PACKAGE
 SOURCE_ENV = "VISIOFIRM_MCP_SOURCE"
 LAUNCHERS = ("local", "uvx")
 

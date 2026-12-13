@@ -1,115 +1,85 @@
-# visiofirm-mcp
+# VisioFirm Model Context Protocol (MCP)
 
-An [MCP](https://modelcontextprotocol.io) server for [VisioFirm](https://github.com/OschAI/VisioFirm):
-label computer-vision datasets from the AI agent you already use, on the subscription you already pay for.
+[![PyPI](https://img.shields.io/pypi/v/visiofirm-mcp)](https://pypi.org/project/visiofirm-mcp/)
+[![CI](https://github.com/OschAI/visiofirm-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/OschAI/visiofirm-mcp/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/pypi/pyversions/visiofirm-mcp)](https://pypi.org/project/visiofirm-mcp/)
+[![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
-The agent sees images with their boxes drawn and numbered. It runs VisioFirm's detector and
-segmenter with any prompt, writes **predictions** (which a person reviews before they become ground truth),
-flags images it is unsure about, and commits dataset versions. Destructive tools return a dry run unless
-the agent passes `confirm: true`, and every edit is recorded as the agent's, so a whole session can be undone.
+Label computer-vision datasets in [VisioFirm](https://github.com/OschAI/VisioFirm) from the AI agent you
+already use: Claude Code, Codex, Gemini CLI, Cursor, VS Code and any other
+[MCP](https://modelcontextprotocol.io) client.
 
-The tools come from VisioFirm itself (`GET /api/v1/agent/tools`), so a new VisioFirm release brings
-new tools without updating this package.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/OschAI/visiofirm-mcp/v0.1.1/docs/demo.webp" alt="Connecting an agent to VisioFirm over MCP, then labelling an image from Claude Code" width="900">
+</p>
 
-## Install
+- **Sees what it labels.** Images come back with their boxes drawn and numbered.
+- **Uses VisioFirm's models.** The agent runs the detector and segmenter with any prompt.
+- **A person stays in charge.** The agent writes predictions for review, never ground truth. Destructive
+  tools return a dry run until the agent confirms, and every edit is credited to the agent, so a whole
+  session can be undone.
+- **Always current.** The tools come from VisioFirm itself, so a VisioFirm upgrade brings new tools
+  without updating this package.
 
-Nothing needs installing beforehand: agents start the server with [uvx](https://docs.astral.sh/uv/),
-which fetches it on first use and caches it. You only need `uv` itself
-(`curl -LsSf https://astral.sh/uv/install.sh | sh`, or `pip install uv`).
+## Requirements
 
-```bash
-uvx --from git+https://github.com/OschAI/visiofirm-mcp.git visiofirm-mcp --version
-```
+- VisioFirm 1.5 or later, reachable over HTTP.
+- Python 3.11+, or [uv](https://docs.astral.sh/uv/) to run it without installing anything.
 
-To install it instead, or to use the `visiofirm-mcp` command below:
+## Quick start
 
-```bash
-pip install git+https://github.com/OschAI/visiofirm-mcp.git
-```
-
-Once it is on PyPI, these become `uvx visiofirm-mcp` and `pip install visiofirm-mcp`.
-
-Create a token in VisioFirm (**Settings → Assistant & MCP** connects agents for you, or **Settings → Security → Access tokens**), then
-register the server with your agents:
+Create an access token in VisioFirm under **Settings → Security → Access tokens**, then:
 
 ```bash
+pip install visiofirm-mcp
 export VISIOFIRM_URL=http://localhost:8000 VISIOFIRM_API_KEY=vfp_...
-visiofirm-mcp clients            # which agents are installed here
-visiofirm-mcp install claude-code
-visiofirm-mcp install --all      # every agent detected on this machine
-visiofirm-mcp doctor             # check the URL, the token and the tools
+
+visiofirm-mcp install claude-code   # or: visiofirm-mcp install --all
+visiofirm-mcp doctor                # checks the URL, the token and the tools
 ```
 
-If VisioFirm runs on the same machine as your browser, **Settings → Assistant → MCP** does all of
-this for you with one click per agent.
+When VisioFirm runs on the same machine, **Settings → Assistant & MCP** connects each detected agent
+in one click instead.
 
-## Supported clients
-
-| Client | `install` id | How it is registered |
-|---|---|---|
-| Claude Code | `claude-code` | `claude mcp add -s user` |
-| Codex CLI / app | `codex` | `codex mcp add` (`~/.codex/config.toml`) |
-| Grok Build | `grok` | `grok mcp add -s user` (`~/.grok/config.toml`) |
-| Qwen Code | `qwen-code` | `~/.qwen/settings.json` |
-| Gemini CLI | `gemini-cli` | `~/.gemini/settings.json` |
-| opencode | `opencode` | `~/.config/opencode/opencode.json[c]` |
-| Hermes Agent | `hermes` | `~/.hermes/config.yaml` (run `/reload-mcp` after) |
-| Goose | `goose` | `~/.config/goose/config.yaml` |
-| Claude Desktop | `claude-desktop` | `claude_desktop_config.json`, or the `.mcpb` bundle |
-| Cursor | `cursor` | `~/.cursor/mcp.json` |
-| Windsurf | `windsurf` | `~/.codeium/windsurf/mcp_config.json` |
-| LM Studio | `lm-studio` | `~/.lmstudio/mcp.json` |
-| VS Code | `vscode` | `code --add-mcp` |
-
-`install` registers the copy installed on this machine; `--launcher uvx` registers the uvx command
-instead. The snippets `clients` prints, and those VisioFirm shows, use uvx, since they are meant for
-machines where nothing is installed yet. `--source` (or `VISIOFIRM_MCP_SOURCE`) says where uvx gets the
-server: a PyPI name, a git URL or a path.
-
-Config files are backed up before they are changed. `visiofirm-mcp install <id> --dry-run` prints what
-would be written instead, and `visiofirm-mcp uninstall <id>` removes the entry again.
-
-Anything else that speaks MCP works with the generic stdio form:
+For any other MCP client, add the server over stdio:
 
 ```json
 { "mcpServers": { "visiofirm": {
-    "command": "uvx",
-    "args": ["--from", "git+https://github.com/OschAI/visiofirm-mcp.git", "visiofirm-mcp"],
+    "command": "uvx", "args": ["visiofirm-mcp"],
     "env": { "VISIOFIRM_URL": "http://localhost:8000", "VISIOFIRM_API_KEY": "vfp_..." } } } }
 ```
 
-With the package installed, `"command": "visiofirm-mcp"` and no `args` works as well.
+## Supported clients
 
-### Claude Desktop, one click
+`visiofirm-mcp install <id>` registers the server with:
 
-```bash
-visiofirm-mcp bundle --default-url http://localhost:8000    # writes visiofirm.mcpb
-```
+`claude-code` · `codex` · `gemini-cli` · `qwen-code` · `grok` · `opencode` · `hermes` · `goose` ·
+`claude-desktop` · `cursor` · `windsurf` · `lm-studio` · `vscode`
 
-Double-click `visiofirm.mcpb`. Claude Desktop asks for the URL and the token and keeps the token in the
-system keychain. The bundle carries its own dependencies.
+Config files are backed up before they change. Add `--dry-run` to preview, and use `uninstall <id>` to
+remove the entry. `visiofirm-mcp clients` lists the agents found on this machine.
 
-## Remote server (a team, ChatGPT)
+For Claude Desktop, `visiofirm-mcp bundle` writes a one-click `visiofirm.mcpb` that keeps the token in
+the system keychain.
+
+## Shared server
 
 ```bash
 visiofirm-mcp serve --http --host 0.0.0.0 --port 8765 --url http://visiofirm.internal:8000
 ```
 
-Each client sends its **own** token as `Authorization: Bearer ...`, which is passed through to
-VisioFirm, so everyone sees only their own projects. Point clients at `http://<host>:8765/mcp`
-(`visiofirm-mcp install qwen-code --remote-url https://mcp.example.com/mcp`). ChatGPT connectors need a
-public HTTPS address and OAuth, which VisioFirm Enterprise provides; the server advertises it at
-`/.well-known/oauth-protected-resource`.
+Clients connect to `http://<host>:8765/mcp` and send their own token as `Authorization: Bearer ...`,
+so each person sees only their own projects.
 
-## Settings
+## Configuration
 
-| Flag | Environment | |
+| Flag | Environment | Purpose |
 |---|---|---|
-| `--url` | `VISIOFIRM_URL` | VisioFirm base URL (default `http://localhost:8000`) |
-| `--api-key` | `VISIOFIRM_API_KEY` | API key or access token |
-| `--project` | `VISIOFIRM_PROJECT` | Default project, so tools need not name it |
-| `--source` | `VISIOFIRM_MCP_SOURCE` | Where uvx gets the server (default: this repository) |
-| | `VISIOFIRM_MCP_LOG` | Log level on stderr (default `WARNING`) |
+| `--url` | `VISIOFIRM_URL` | VisioFirm address (default `http://localhost:8000`) |
+| `--api-key` | `VISIOFIRM_API_KEY` | Access token |
+| `--project` | `VISIOFIRM_PROJECT` | Default project for tools that take one |
+| `--source` | `VISIOFIRM_MCP_SOURCE` | Where uvx gets the server (default: PyPI) |
+| | `VISIOFIRM_MCP_LOG` | Log level (default `WARNING`) |
 
 ## Development
 
@@ -118,9 +88,8 @@ pip install -e ".[test]"
 VISIOFIRM_PYTHON=/path/to/visiofirm/venv/bin/python pytest
 ```
 
-The tests start a real VisioFirm server and drive this one with the official MCP SDK client, over stdio
-and HTTP. The installer tests run in a throwaway `HOME`, using the real `claude`, `codex`, `grok` and
-`opencode` binaries when they are installed.
+The tests start a real VisioFirm server and drive this one with the official MCP SDK, over stdio and
+HTTP.
 
 ## Licence
 

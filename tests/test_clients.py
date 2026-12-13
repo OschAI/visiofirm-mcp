@@ -11,10 +11,10 @@ import json
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
-import tomllib
 import yaml
 
 from visiofirm_mcp import clients as registry
@@ -239,29 +239,29 @@ def test_bundle(tmp_path):
 # ------------------------------------------------------------------ uvx launcher
 def test_uvx_command_for_each_source(monkeypatch):
     monkeypatch.delenv("VISIOFIRM_MCP_SOURCE", raising=False)
-    # Until the PyPI release, the default is the git repository, through --from.
-    assert registry.uvx_command() == ["uvx", "--from", registry.REPOSITORY, "visiofirm-mcp"]
+    # The default is the PyPI release, run directly.
+    assert registry.uvx_command() == ["uvx", "visiofirm-mcp"]
     # A PyPI name, with or without a version, runs directly.
     assert registry.uvx_command("visiofirm-mcp") == ["uvx", "visiofirm-mcp"]
     assert registry.uvx_command("visiofirm-mcp==0.2.0") == ["uvx", "visiofirm-mcp==0.2.0"]
     assert registry.uvx_command("visiofirm-mcp@latest") == ["uvx", "visiofirm-mcp@latest"]
     # Anything else goes through --from; the environment sets the default.
     assert registry.uvx_command("/src/visiofirm-mcp") == ["uvx", "--from", "/src/visiofirm-mcp", "visiofirm-mcp"]
-    monkeypatch.setenv("VISIOFIRM_MCP_SOURCE", "visiofirm-mcp")
-    assert registry.uvx_command() == ["uvx", "visiofirm-mcp"]
+    monkeypatch.setenv("VISIOFIRM_MCP_SOURCE", registry.REPOSITORY)
+    assert registry.uvx_command() == ["uvx", "--from", registry.REPOSITORY, "visiofirm-mcp"]
 
 
 def test_snippets_use_uvx_and_install_uses_the_local_copy(home, capsys, monkeypatch):
     monkeypatch.delenv("VISIOFIRM_MCP_SOURCE", raising=False)
     assert main(["clients", "--json", "--url", URL, "--api-key", KEY]) == 0
     listed = {c["id"]: c for c in json.loads(capsys.readouterr().out)}
-    assert f"-- uvx --from {registry.REPOSITORY} visiofirm-mcp" in listed["claude-code"]["snippet"]
+    assert listed["claude-code"]["snippet"].endswith("-- uvx visiofirm-mcp")
     desktop = json.loads(listed["claude-desktop"]["snippet"].split("\n", 1)[1])["mcpServers"]["visiofirm"]
     assert desktop["command"] == "uvx" and desktop["args"][-1] == "visiofirm-mcp"
 
-    assert main(["clients", "--json", "--url", URL, "--api-key", KEY, "--source", "visiofirm-mcp"]) == 0
+    assert main(["clients", "--json", "--url", URL, "--api-key", KEY, "--source", registry.REPOSITORY]) == 0
     listed = {c["id"]: c for c in json.loads(capsys.readouterr().out)}
-    assert listed["claude-code"]["snippet"].endswith("-- uvx visiofirm-mcp")
+    assert f"-- uvx --from {registry.REPOSITORY} visiofirm-mcp" in listed["claude-code"]["snippet"]
 
     # install writes the copy installed here unless asked for uvx.
     (home / ".qwen").mkdir()
@@ -271,7 +271,7 @@ def test_snippets_use_uvx_and_install_uses_the_local_copy(home, capsys, monkeypa
     if shutil.which("uvx"):
         assert main(["install", "qwen-code", "--url", URL, "--api-key", KEY, "--launcher", "uvx"]) == 0
         entry = json.loads((home / ".qwen/settings.json").read_text())["mcpServers"]["visiofirm"]
-        assert entry["command"] == "uvx" and entry["args"] == ["--from", registry.REPOSITORY, "visiofirm-mcp"]
+        assert entry["command"] == "uvx" and entry["args"] == ["visiofirm-mcp"]
 
 
 def test_install_with_uvx_refuses_when_uv_is_missing(home, monkeypatch, capsys):

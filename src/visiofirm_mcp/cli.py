@@ -58,7 +58,7 @@ def _launcher(parser: argparse.ArgumentParser, *, default: str) -> None:
         "--source",
         default=None,
         help="Where uvx gets the server: a PyPI name, a git URL or a path "
-        "(env VISIOFIRM_MCP_SOURCE; default: the visiofirm-mcp repository).",
+        "(env VISIOFIRM_MCP_SOURCE; default: visiofirm-mcp from PyPI).",
     )
 
 
@@ -141,7 +141,10 @@ def _install(args: argparse.Namespace) -> int:
     from visiofirm_mcp import clients as registry
 
     if not args.remote_url and not args.api_key:
-        print("Set VISIOFIRM_API_KEY (or --api-key) first; make an access token under Settings > Security in VisioFirm.", file=sys.stderr)
+        print(
+            "Set VISIOFIRM_API_KEY (or --api-key) first; make an access token under Settings > Security in VisioFirm.",
+            file=sys.stderr,
+        )
         return 2
     if args.launcher == "uvx" and not args.remote_url and not args.dry_run and not shutil.which("uvx"):
         print(
