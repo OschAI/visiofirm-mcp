@@ -10,7 +10,7 @@ already use: Claude Code, Codex, Gemini CLI, Cursor, VS Code and any other
 [MCP](https://modelcontextprotocol.io) client.
 
 <p align="center">
-  <img src="docs/demo.webp" alt="Connecting an agent to VisioFirm over MCP, then labelling an image from Claude Code" width="900">
+  <img src="https://raw.githubusercontent.com/OschAI/visiofirm-mcp/main/docs/demo.webp" alt="Connecting an agent to VisioFirm over MCP, then labelling an image from Claude Code" width="900">
 </p>
 
 - **Sees what it labels.** Images come back with their boxes drawn and numbered.
@@ -21,9 +21,17 @@ already use: Claude Code, Codex, Gemini CLI, Cursor, VS Code and any other
 - **Always current.** The tools come from VisioFirm itself, so a VisioFirm upgrade brings new tools
   without updating this package.
 
+## Part of VisioFirm
+
+This is the MCP bridge for [VisioFirm](https://github.com/OschAI/VisioFirm), the open-source annotation
+tool for computer vision. Install VisioFirm with `pip install visiofirm` or
+`docker pull ghcr.io/oschai/visiofirm:latest`; its [MCP guide](https://github.com/OschAI/VisioFirm/blob/main/docs/guides/mcp.md)
+covers connecting agents from its settings page. Issues with the tools themselves belong in the
+[VisioFirm repository](https://github.com/OschAI/VisioFirm/issues).
+
 ## Requirements
 
-- VisioFirm 1.5 or later, reachable over HTTP.
+- [VisioFirm](https://github.com/OschAI/VisioFirm) 1.5 or later, reachable over HTTP.
 - Python 3.11+, or [uv](https://docs.astral.sh/uv/) to run it without installing anything.
 
 ## Quick start
