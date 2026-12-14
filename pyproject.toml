@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "visiofirm-mcp"
-version = "0.1.1"
+version = "0.1.2"
 description = "MCP server for VisioFirm: label computer-vision datasets from any AI agent."
 readme = "README.md"
 license = "Apache-2.0"
