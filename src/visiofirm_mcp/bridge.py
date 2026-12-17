@@ -38,7 +38,14 @@ class VisioFirm:
             headers = {"User-Agent": USER_AGENT}
             if self.api_key:
                 headers["Authorization"] = f"Bearer {self.api_key}"
-            self._client = httpx.Client(base_url=f"{self.url}/api/v1", headers=headers, timeout=self.timeout)
+            # A refused connection (the server restarting) is tried twice more; a request
+            # that reached the server is never resent, so a tool call never runs twice.
+            self._client = httpx.Client(
+                base_url=f"{self.url}/api/v1",
+                headers=headers,
+                timeout=self.timeout,
+                transport=httpx.HTTPTransport(retries=2),
+            )
         return self._client
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
@@ -51,10 +58,18 @@ class VisioFirm:
             raise BridgeError(f"Cannot reach VisioFirm at {self.url}: {exc}") from exc
         if response.status_code >= 400:
             try:
-                detail = response.json().get("detail")
+                body = response.json()
             except ValueError:
-                detail = response.text[:300]
-            raise BridgeError(f"VisioFirm refused ({response.status_code}): {detail}", response.status_code)
+                body = {"detail": response.text[:300]}
+            # A 5xx names the incident an administrator finds under Incidents; any error, its request.
+            refs = [f"incident {body['incident']}"] if body.get("incident") else []
+            request_id = body.get("request_id") or response.headers.get("X-Request-ID")
+            if request_id:
+                refs.append(f"request {request_id}")
+            suffix = f" ({', '.join(refs)})" if refs else ""
+            raise BridgeError(
+                f"VisioFirm refused ({response.status_code}): {body.get('detail')}{suffix}", response.status_code
+            )
         return response.json() if response.content else None
 
     # ---------------------------------------------------------------- API

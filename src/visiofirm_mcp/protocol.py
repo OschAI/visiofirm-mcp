@@ -26,8 +26,33 @@ INSTRUCTIONS = (
     "VisioFirm is a computer-vision annotation tool. Start with list_projects, then get_project and read its "
     "labelling guide. Never invent box coordinates: get geometry from `detect` or `segment`, and check it with "
     "`view_image`, whose boxes are labelled with their ids. Store work with `write_predictions` so a person "
-    "reviews it; use `flag_for_review` when unsure. Destructive tools return a dry run unless confirm=true."
+    "reviews it; use `flag_for_review` when unsure. A project may hold several tasks (`list_tasks`): pass "
+    "task= to work on one. `set_attributes` sets a class's attributes and keypoint skeleton; "
+    "`write_predictions` accepts keypoints and attributes too. On an OCR project, read an image with "
+    "`read_text` or a region with `ocr_region`, find transcriptions with `search_text`, and set their order "
+    "with `set_reading_order`. Video projects have persistent tracks: `list_tracks` lists them, "
+    "`set_track_attribute` sets track and per-frame attributes, and `track_video` tracks boxes or keypoints. "
+    "Read a project's fields, columns and tasks with `get_schema`; draft a schema without saving first "
+    "with `set_schema`, then apply it; add item fields with `add_field` and custom columns with "
+    "`add_column`. Read and write an item's answers with `get_response` and `write_response`, query items "
+    "with `query_items`, and start a project from a template with `list_templates` and "
+    "`create_project_from_template`. Prediction writes are runs: list them with `list_runs`, evaluate "
+    "one against the Final annotations with `evaluate_run` (per-class metrics, mAP, confusion matrix, "
+    "per-image FP/FN; pass a baseline run id for two runs side by side), read saved results with "
+    "`list_evaluations` and `get_evaluation`, and order images by uncertainty with `uncertain_images` "
+    "or next_task order. Use `query_images` for structured filters and sorts, `bulk_images` for "
+    "bulk actions over selected or matching images, `project_analytics` for per-person and per-day "
+    "numbers, and `log_time` to report active time on an image visit. Only when the person asks for final "
+    "annotations rather than proposals, write them with `save_annotations`, or your own pass of an image several "
+    "people annotate with `save_annotation_set`. `list_orgs` shows organisations and their members, "
+    "`list_webhooks` a project's or an organisation's webhooks and the event names. Tools that delete, invite, "
+    "change who has access or send data out return a dry run: show the person what it would do, and repeat the "
+    "call with confirm=true once they agree. No tool handles passwords, tokens or webhook secrets: send the "
+    "person to VisioFirm's settings for those."
 )
+
+# An optional ``project`` is left out of a call that names one of these instead.
+INSTEAD_OF_PROJECT = ("org", "document", "webhook_id")
 
 
 @dataclass
@@ -40,8 +65,8 @@ class Session:
     initialized: bool = False
     default_project: str | None = None
     track_session: bool = True
-    # Tools whose schema has a ``project`` argument: only those get the default project.
-    project_tools: set[str] | None = None
+    # Tools whose schema has a ``project`` argument, and whether they require it.
+    project_tools: dict[str, bool] | None = None
 
     # ----------------------------------------------------------- dispatch
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
@@ -105,7 +130,7 @@ class Session:
         if not isinstance(name, str):
             raise InvalidParams("tools/call needs a tool name")
         arguments = dict(params.get("arguments") or {})
-        if self.default_project and "project" not in arguments and name in self._project_tools():
+        if self.default_project and self._wants_project(name, arguments):
             arguments["project"] = self.default_project
         self._ensure_session()
         try:
@@ -130,16 +155,27 @@ class Session:
             tools = self.visiofirm.tools()
         except BridgeError as exc:
             raise RuntimeError(str(exc)) from exc
+        schemas = {t["name"]: t.get("input_schema") or {} for t in tools}
         self.project_tools = {
-            t["name"] for t in tools if "project" in (t.get("input_schema") or {}).get("properties", {})
+            name: "project" in schema.get("required", [])
+            for name, schema in schemas.items()
+            if "project" in schema.get("properties", {})
         }
         return tools
 
-    def _project_tools(self) -> set[str]:
-        """Read from the catalogue: a tool such as create_project must not be handed one."""
+    def _wants_project(self, name: str, arguments: dict[str, Any]) -> bool:
+        """Whether the default project belongs in this call.
+
+        A tool without a ``project`` argument, such as create_project, must not
+        be handed one. Nor must a call of one where it is optional and that
+        names something else instead: an organisation, or a whole document.
+        """
         if self.project_tools is None:
             self._catalogue()
-        return self.project_tools or set()
+        required = (self.project_tools or {}).get(name)
+        if required is None or "project" in arguments:
+            return False
+        return required or not any(arguments.get(other) for other in INSTEAD_OF_PROJECT)
 
     def _tool(self, tool: dict[str, Any]) -> dict[str, Any]:
         schema = tool.get("input_schema") or {"type": "object", "properties": {}}

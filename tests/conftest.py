@@ -96,6 +96,19 @@ def visiofirm():
     assert made.status_code == 201, made.text
     files = [("files", (f"m{i}.png", _png(i), "image/png")) for i in range(3)]
     assert api.post("/projects/McpPlay/images", files=files).json()["added"] == 3
+    # A project of several tasks, for the task tools.
+    made = api.post(
+        "/projects",
+        json={
+            "name": "McpTasks",
+            "setup_type": "Multi-task",
+            "tasks": [{"key": "objects", "type": "box", "name": "Objects", "classes": ["car"]}],
+        },
+    )
+    assert made.status_code == 201, made.text
+    assert (
+        api.post("/projects/McpTasks/images", files=[("files", ("t0.png", _png(7), "image/png"))]).json()["added"] == 1
+    )
     yield {"url": url, "key": key, "other_key": other_key, "api": api, "project": "McpPlay", "env": env}
     api.close()
     server.terminate()

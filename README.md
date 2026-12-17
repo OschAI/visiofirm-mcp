@@ -15,9 +15,11 @@ already use: Claude Code, Codex, Gemini CLI, Cursor, VS Code and any other
 
 - **Sees what it labels.** Images come back with their boxes drawn and numbered.
 - **Uses VisioFirm's models.** The agent runs the detector and segmenter with any prompt.
-- **A person stays in charge.** The agent writes predictions for review, never ground truth. Destructive
-  tools return a dry run until the agent confirms, and every edit is credited to the agent, so a whole
-  session can be undone.
+- **A person stays in charge.** The agent writes predictions for review, and final annotations only when
+  you ask for them. Whatever deletes, invites or sends data out is a dry run until it is confirmed, every
+  edit is credited to the agent, and a whole session can be undone.
+- **Keeps your credentials out of it.** No tool makes or shows a password, a token or a webhook's signing
+  secret, or changes how an account signs in.
 - **Always current.** The tools come from VisioFirm itself, so a VisioFirm upgrade brings new tools
   without updating this package.
 
@@ -33,6 +35,9 @@ covers connecting agents from its settings page. Issues with the tools themselve
 
 - [VisioFirm](https://github.com/OschAI/VisioFirm) 1.5 or later, reachable over HTTP.
 - Python 3.11+, or [uv](https://docs.astral.sh/uv/) to run it without installing anything.
+
+Version 0.2.0b1 is a beta that goes with VisioFirm 2.0.0 beta. Until it is on PyPI, install it from a
+checkout of this repository: `pip install .` where the commands below say `pip install visiofirm-mcp`.
 
 ## Quick start
 

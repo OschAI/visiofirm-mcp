@@ -99,6 +99,37 @@ def test_stdio_tools_end_to_end(visiofirm):
     assert any(s["channel"] == "mcp" for s in sessions)
 
 
+def test_tasks_reach_mcp_clients(visiofirm):
+    """A project of several tasks: the agent lists the types, adds a task and writes to it by key."""
+
+    async def body(session, init):
+        types = await session.call_tool("list_annotation_types", {})
+        assert '"polygon"' in types.content[0].text and not types.is_error
+        added = await session.call_tool(
+            "add_task",
+            {"project": "McpTasks", "key": "weather", "type": "classification", "classes": ["sunny", "rain"]},
+        )
+        assert not added.is_error, added.content[0].text
+        tasks = await session.call_tool("list_tasks", {"project": "McpTasks"})
+        assert '"weather"' in tasks.content[0].text
+        wrote = await session.call_tool(
+            "write_predictions",
+            {
+                "project": "McpTasks",
+                "image": "t0.png",
+                "task": "weather",
+                "predictions": [{"label": "rain", "confidence": 0.9}],
+            },
+        )
+        assert not wrote.is_error, wrote.content[0].text
+
+    run(_with_stdio(visiofirm, body))
+    api = visiofirm["api"]
+    tasks = {t["id"]: t["key"] for t in api.get("/projects/McpTasks/tasks").json()}
+    rows = api.get("/projects/McpTasks/images/t0.png/annotations").json()["predictions"]
+    assert [(tasks[r["task_id"]], r["label"]) for r in rows] == [("weather", "rain")]
+
+
 def test_probe_opens_no_session(visiofirm):
     before = len(visiofirm["api"].get("/agent/sessions").json())
 
@@ -123,6 +154,45 @@ def test_default_project(visiofirm):
         assert not made.is_error, made.content[0].text
         balance = await session.call_tool("class_balance", {})
         assert not balance.is_error and "imbalance_ratio" in balance.content[0].text
+
+    run(_with_stdio(visiofirm, body, VISIOFIRM_PROJECT=visiofirm["project"]))
+
+
+def test_default_project_stays_out_of_an_organisations_calls(visiofirm):
+    """--project was added to calls that name an org, which refuse a project beside it."""
+
+    async def body(session, init):
+        async def call(tool, **arguments):
+            out = await session.call_tool(tool, arguments)
+            assert not out.is_error, (tool, out.content[0].text)
+            return out.structured_content
+
+        org = (await call("create_org", name="Mcp Hooks"))["slug"]
+        hook = await call("create_webhook", org=org, url="http://127.0.0.1:9/x", confirm=True)
+        assert hook["scope"] == "org"
+        assert [h["id"] for h in (await call("list_webhooks", org=org))["webhooks"]] == [hook["id"]]
+        assert (await call("list_webhook_deliveries", org=org))["deliveries"] == []
+        # Its id is enough: the default project would be the wrong place to look.
+        assert (await call("list_webhook_deliveries", webhook_id=hook["id"]))["deliveries"] == []
+        assert (await call("list_orgs", org=org))["org"] == org
+        for tool, arguments in (
+            ("set_member", {"member": "nobody", "role": "viewer"}),
+            ("remove_member", {"member": "nobody"}),
+            ("invite_member", {"email": "a@mcp.test"}),
+            ("cancel_invitation", {"invitation_id": 1}),
+            ("create_project_from_template", {"name": "FromOrg", "template": "driving_scenes"}),
+            ("create_project", {"name": "InOrg", "setup_type": "Bounding Box", "classes": ["car"]}),
+        ):
+            out = await session.call_tool(tool, {"org": org, **arguments})
+            assert "project" not in out.content[0].text.lower() or not out.is_error, (tool, out)
+        # Where the project is required it is still filled in: the org is where it would go.
+        moved = await call("transfer_project", org=org)
+        assert moved["dry_run"] and moved["project"] == visiofirm["project"]
+        # A document is a template by itself; without one, the template is the default project's.
+        schema = {"tasks": [{"key": "box", "type": "box", "name": "Box", "classes": ["only-here"]}]}
+        saved = await call("save_template", name="From document", document=schema)
+        assert "only-here" in json.dumps(saved)
+        assert "only-here" not in json.dumps(await call("save_template", name="From project"))
 
     run(_with_stdio(visiofirm, body, VISIOFIRM_PROJECT=visiofirm["project"]))
 
@@ -254,3 +324,251 @@ def test_doctor(visiofirm, capsys):
     out = capsys.readouterr().out
     assert "signed in as mcpuser" in out and "tools:" in out
     assert main(["doctor", "--url", visiofirm["url"], "--api-key", "wrong"]) == 1
+
+
+def test_attributes_and_keypoints_reach_mcp_clients(visiofirm):
+    """A class schema and a keypoint prediction, written through the MCP tools."""
+    api = visiofirm["api"]
+    made = api.post("/projects/McpTasks/tasks", json={"key": "pose", "type": "keypoints", "classes": ["person"]})
+    assert made.status_code == 201, made.text
+
+    async def body(session, init):
+        schema = await session.call_tool(
+            "set_attributes",
+            {
+                "project": "McpTasks",
+                "task": "pose",
+                "class_name": "person",
+                "attributes": [
+                    {"key": "occluded", "type": "bool", "hotkey": "1"},
+                    {"key": "activity", "type": "select", "options": ["Standing", "Walking"]},
+                ],
+                "skeleton": "coco17",
+            },
+        )
+        assert not schema.is_error, schema.content[0].text
+        assert '"COCO person"' in schema.content[0].text
+        wrote = await session.call_tool(
+            "write_predictions",
+            {
+                "project": "McpTasks",
+                "task": "pose",
+                "image": "t0.png",
+                "predictions": [
+                    {
+                        "label": "person",
+                        "task": "pose",
+                        "keypoints": [[10 + i, 20 + i, 2] for i in range(17)],
+                        "attributes": {"activity": "Standing", "occluded": True},
+                        "confidence": 0.9,
+                    }
+                ],
+            },
+        )
+        assert not wrote.is_error, wrote.content[0].text
+
+    run(_with_stdio(visiofirm, body))
+    tasks = {t["id"]: t["key"] for t in api.get("/projects/McpTasks/tasks").json()}
+    rows = api.get("/projects/McpTasks/images/t0.png/annotations").json()["predictions"]
+    pose = next(r for r in rows if tasks[r["task_id"]] == "pose")
+    assert pose["type"] == "keypoints" and len(pose["keypoints"]) == 17
+    assert pose["attributes"] == {"occluded": True, "activity": "Standing"}
+    schema = api.get("/projects/McpTasks/classes/person/schema", params={"task": "pose"}).json()
+    assert schema["skeleton"]["name"] == "COCO person" and len(schema["attributes"]) == 2
+
+
+def test_fields_columns_responses_and_templates_through_mcp(visiofirm):
+    """The W14b tools are served and drive a project from an MCP client."""
+    name = "McpFields"
+
+    async def body(session, init):
+        templates = await session.call_tool("list_templates", {})
+        assert not templates.is_error and "count_video_events" in templates.content[0].text
+        made = await session.call_tool(
+            "create_project_from_template",
+            {"template": "driving_scenes", "name": name},
+        )
+        assert not made.is_error, made.content[0].text
+        schema = await session.call_tool("get_schema", {"project": name})
+        assert not schema.is_error and "time_of_day" in schema.content[0].text
+        # Draft a schema change without saving it.
+        doc = json.loads(schema.content[0].text)["schema"]
+        doc["fields"].append({"key": "notes", "type": "text"})
+        drafted = await session.call_tool("set_schema", {"project": name, "document": doc, "dry_run": True})
+        assert not drafted.is_error and '"dry_run": true' in drafted.content[0].text
+        added = await session.call_tool("add_field", {"project": name, "field": {"key": "score", "type": "rating"}})
+        assert not added.is_error, added.content[0].text
+        column = await session.call_tool(
+            "add_column",
+            {
+                "project": name,
+                "column": {"name": "Time", "source": {"type": "field", "field": "time_of_day"}},
+            },
+        )
+        assert not column.is_error and "time_of_day" in column.content[0].text
+        # Item metadata and answers (the project has no media: item 1 is created for a synthetic image).
+        written = await session.call_tool(
+            "write_response",
+            {
+                "project": name,
+                "item_id": 999999,
+                "values": {"time_of_day": "day"},
+            },
+        )
+        assert written.is_error or "not found" in written.content[0].text.lower()
+        listed = await session.call_tool("query_items", {"project": name, "where": {"col.time__gte": 0}})
+        assert not listed.is_error, listed.content[0].text
+        assert "total" in listed.content[0].text
+
+    run(_with_stdio(visiofirm, body))
+
+
+def test_runs_evaluation_and_uncertainty_through_mcp(visiofirm):
+    """The W9 tools are served and drive a project's model loop from an MCP client."""
+    project = visiofirm["project"]
+
+    async def body(session, init):
+        wrote = await session.call_tool(
+            "write_predictions",
+            {
+                "project": project,
+                "image": "m2.png",
+                "predictions": [
+                    {"label": "car", "bbox": [10, 10, 40, 40], "confidence": 0.8},
+                    {"label": "person", "bbox": [80, 10, 40, 40], "confidence": 0.3},
+                ],
+                "replace": True,
+            },
+        )
+        assert not wrote.is_error, wrote.content[0].text
+        runs = await session.call_tool("list_runs", {"project": project})
+        assert not runs.is_error, runs.content[0].text
+        listed = json.loads(runs.content[0].text)["runs"]
+        assert listed and listed[0]["kind"] == "agent"
+        run_id = listed[0]["id"]
+        one = await session.call_tool("get_run", {"project": project, "run_id": run_id})
+        assert not one.is_error and run_id in one.content[0].text
+        evaluated = await session.call_tool("evaluate_run", {"project": project, "run_id": run_id})
+        assert not evaluated.is_error, evaluated.content[0].text
+        evaluation = json.loads(evaluated.content[0].text)["evaluation"]
+        assert evaluation["run_id"] == run_id and evaluation["result"]["tasks"]
+        saved = await session.call_tool("list_evaluations", {"project": project})
+        assert not saved.is_error and str(evaluation["id"]) in saved.content[0].text
+        again = await session.call_tool("get_evaluation", {"project": project, "evaluation_id": evaluation["id"]})
+        assert not again.is_error and json.loads(again.content[0].text)["evaluation"]["id"] == evaluation["id"]
+        uncertain = await session.call_tool("uncertain_images", {"project": project, "order": "least_confident"})
+        assert not uncertain.is_error, uncertain.content[0].text
+        items = json.loads(uncertain.content[0].text)["items"]
+        assert items and items[0]["filename"] == "m1.png"
+
+    run(_with_stdio(visiofirm, body))
+
+
+def test_data_manager_and_analytics_tools_through_mcp(visiofirm):
+    """query_images, bulk_images, project_analytics and log_time are served and work end to end."""
+    project = visiofirm["project"]
+    api = visiofirm["api"]
+
+    async def body(session, init):
+        tools = {t.name for t in (await session.list_tools()).tools}
+        assert {"query_images", "bulk_images", "project_analytics", "log_time"} <= tools
+        filtered = await session.call_tool(
+            "query_images",
+            {
+                "project": project,
+                "filter": {"key": "filename", "op": "contains", "value": "m0"},
+                "order": "-updated",
+            },
+        )
+        assert not filtered.is_error, filtered.content[0].text
+        assert "m0.png" in filtered.content[0].text and "total" in filtered.content[0].text
+        logged = await session.call_tool("log_time", {"project": project, "image": "m0.png", "seconds": 3.5})
+        assert not logged.is_error and "3.5" in logged.content[0].text
+        # Destructive actions return a dry run first.
+        dry = await session.call_tool(
+            "bulk_images",
+            {
+                "project": project,
+                "action": "delete",
+                "filter": {"key": "filename", "op": "contains", "value": "nothing"},
+            },
+        )
+        assert not dry.is_error and "requires_confirmation" in dry.content[0].text
+        split = await session.call_tool(
+            "bulk_images",
+            {
+                "project": project,
+                "action": "split",
+                "split": "val",
+                "filter": {"key": "filename", "op": "contains", "value": "m1"},
+            },
+        )
+        assert not split.is_error, split.content[0].text
+        job_id = json.loads(split.content[0].text)["job_id"]
+        waited = await session.call_tool("wait_job", {"job_id": job_id})
+        assert not waited.is_error, waited.content[0].text
+        analytics = await session.call_tool("project_analytics", {"project": project, "days": 7})
+        assert not analytics.is_error and '"by_day"' in analytics.content[0].text
+        csv_out = await session.call_tool("project_analytics", {"project": project, "format": "csv"})
+        assert not csv_out.is_error and "section," in csv_out.content[0].text
+
+    run(_with_stdio(visiofirm, body))
+    items = api.get(f"/projects/{project}/images/page", params={"limit": 20}).json()["items"]
+    assert any(item["filename"] == "m1.png" and item["split"] == "val" for item in items)
+    assert any(p["time_seconds"] >= 3.5 for p in api.get(f"/projects/{project}/analytics").json()["people"])
+
+
+def test_webhooks_ask_first_and_keep_their_secret(visiofirm):
+    """A webhook is created, listed and deleted; each change is a dry run until confirmed."""
+
+    async def body(session, init):
+        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+        for name in ("create_webhook", "update_webhook", "delete_webhook", "send_webhook"):
+            assert tools[name].annotations.destructive_hint, name
+            assert "confirm" in tools[name].input_schema["properties"], name
+        for name in ("list_webhooks", "list_webhook_deliveries"):
+            assert tools[name].annotations.read_only_hint, name
+
+        async def call(tool, **arguments):
+            answer = await session.call_tool(tool, {"project": "McpPlay", **arguments})
+            assert not answer.is_error, answer.content[0].text
+            return answer.structured_content
+
+        hook = {"url": "http://127.0.0.1:9/hook", "events": ["annotations.saved"]}
+        assert (await call("create_webhook", **hook))["dry_run"]
+        found = await call("list_webhooks")
+        assert found["webhooks"] == [] and "annotations.saved" in found["events"]
+        made = await call("create_webhook", **hook, confirm=True)
+        assert "whsec_" not in json.dumps(made)
+        assert [item["id"] for item in (await call("list_webhooks"))["webhooks"]] == [made["id"]]
+        assert (await call("list_webhook_deliveries"))["deliveries"] == []
+        gone = await session.call_tool("delete_webhook", {"webhook_id": made["id"], "confirm": True})
+        assert not gone.is_error, gone.content[0].text
+        assert (await call("list_webhooks"))["webhooks"] == []
+        # A cloud's metadata address is refused, as it is in the app.
+        refused = await session.call_tool(
+            "create_webhook", {"project": "McpPlay", "url": "http://169.254.169.254/x", "confirm": True}
+        )
+        assert refused.is_error
+
+    run(_with_stdio(visiofirm, body))
+
+
+def test_final_annotations_and_people_ask_first(visiofirm):
+    """What a person would have to undo is shown before it is done."""
+
+    async def body(session, init):
+        box = {"label": "car", "bbox": [2, 2, 10, 10]}
+        arguments = {"project": "McpPlay", "annotations": {"m0.png": [box]}}
+        dry = await session.call_tool("save_annotations", arguments)
+        assert not dry.is_error and dry.structured_content["dry_run"]
+        made = await session.call_tool("create_org", {"name": "Mcp Lab"})
+        org = made.structured_content["slug"]
+        invited = await session.call_tool("invite_member", {"org": org, "email": "someone@mcp.test"})
+        assert invited.structured_content["dry_run"]
+        listed = await session.call_tool("list_orgs", {"org": org})
+        assert listed.structured_content["invitations"] == []
+        tools = {tool.name for tool in (await session.list_tools()).tools}
+        assert not [name for name in tools if "password" in name or "passkey" in name or "secret" in name]
+
+    run(_with_stdio(visiofirm, body))
