@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import socket
 import threading
 
 import httpx
 import pytest
+from fake_visiofirm import fake_visiofirm
 from mcp import Client, ClientSession
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
+from visiofirm_mcp import cli, transports
 from visiofirm_mcp.transports import HttpServer
 
 
@@ -120,20 +123,107 @@ def test_what_is_not_a_message_is_refused():
         assert httpx.get(f"{address}/health").json() == {"status": "ok"}
 
 
+def _start(address: str, token: str | None = "vfp_x", **headers: str) -> httpx.Response:
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return httpx.post(f"{address}/mcp", json=INIT, headers=headers)
+
+
+def _ping(address: str, session_id: str, token: str = "vfp_x") -> int:
+    headers = {"Authorization": f"Bearer {token}", "Mcp-Session-Id": session_id}
+    return httpx.post(f"{address}/mcp", json={"jsonrpc": "2.0", "id": 9, "method": "ping"}, headers=headers).status_code
+
+
 def test_the_servers_own_token_is_not_lent_to_a_web_page():
     """A page that rebinds its name to this address would otherwise act as the server's owner."""
-    with serving("http://127.0.0.1:9", api_key="vfp_x") as (address, _):
-        assert httpx.post(f"{address}/mcp", json=INIT).status_code == 200
-        page = {"Origin": "http://page.example"}
-        assert httpx.post(f"{address}/mcp", json=INIT, headers=page).status_code == 401
-        mine = {**page, "Authorization": "Bearer vfp_mine"}
-        assert httpx.post(f"{address}/mcp", json=INIT, headers=mine).status_code == 200
+    with fake_visiofirm() as (url, _), serving(url, api_key="vfp_x") as (address, _):
+        assert _start(address, None).status_code == 200
+        assert _start(address, None, Origin="http://page.example").status_code == 401
+        assert _start(address, "vfp_mine", Origin="http://page.example").status_code == 200
 
 
-def test_a_client_silent_for_a_day_is_forgotten(monkeypatch):
-    with serving("http://127.0.0.1:9", api_key="vfp_x") as (address, server):
-        first = httpx.post(f"{address}/mcp", json=INIT).headers["mcp-session-id"]
-        assert server.client(first)
-        monkeypatch.setattr("visiofirm_mcp.transports.IDLE_SECONDS", -1)
-        second = httpx.post(f"{address}/mcp", json=INIT).headers["mcp-session-id"]
-        assert server.client(first) is None and server.client(second)
+def test_a_token_visiofirm_refuses_starts_nothing():
+    with fake_visiofirm() as (url, asked), serving(url) as (address, server):
+        for _ in range(3):
+            refused = _start(address, "junk")
+            assert refused.status_code == 401 and "resource_metadata" in refused.headers["www-authenticate"]
+            assert "mcp-session-id" not in refused.headers
+        assert asked == ["/me"] * 3 and not server._clients
+
+
+def test_a_token_no_header_can_hold_is_refused():
+    with fake_visiofirm() as (url, asked), serving(url) as (address, _):
+        for token in ("vfp_\xe9", "vfp_\x01"):
+            sent = {b"Authorization": f"Bearer {token}".encode("latin-1")}
+            assert httpx.post(f"{address}/mcp", json=INIT, headers=sent).status_code == 401
+        assert not asked
+
+
+def test_an_unreachable_visiofirm_is_said_at_the_start():
+    with serving("http://127.0.0.1:9") as (address, _):
+        refused = _start(address)
+        assert refused.status_code == 503
+        assert "Cannot reach VisioFirm" in refused.json()["error"]["message"]
+
+
+def test_sessions_are_capped_for_each_token(monkeypatch):
+    """The one unused for longest goes, and never someone else's."""
+    monkeypatch.setattr(transports, "MAX_SESSIONS", 2)
+    with fake_visiofirm() as (url, _), serving(url) as (address, _):
+        theirs = _start(address, "vfp_other").headers["mcp-session-id"]
+        first, second = (_start(address).headers["mcp-session-id"] for _ in range(2))
+        assert _ping(address, first) == 200  # so the second is the older one
+        third = _start(address).headers["mcp-session-id"]
+        assert [_ping(address, one) for one in (first, second, third)] == [200, 404, 200]
+        assert _ping(address, theirs, "vfp_other") == 200
+
+
+def test_a_session_does_not_expire_and_keeps_its_agent_session():
+    with fake_visiofirm() as (url, asked), serving(url) as (address, _):
+        call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ok"}}
+        headers = {"Authorization": "Bearer vfp_x", "Mcp-Session-Id": _start(address).headers["mcp-session-id"]}
+        assert "result" in httpx.post(f"{address}/mcp", json=call, headers=headers).json()
+        for _ in range(50):
+            _start(address)
+        assert "result" in httpx.post(f"{address}/mcp", json=call, headers=headers).json()
+        assert asked.count("/agent/sessions") == 1  # the same one, so its work can still be undone
+
+
+def test_ending_a_session_takes_its_token():
+    with fake_visiofirm() as (url, _), serving(url) as (address, _):
+        session_id = _start(address).headers["mcp-session-id"]
+        for token, status in ((None, 401), ("vfp_other", 403), ("vfp_x", 200), ("vfp_x", 404)):
+            headers = {"Mcp-Session-Id": session_id, **({"Authorization": f"Bearer {token}"} if token else {})}
+            assert httpx.delete(f"{address}/mcp", headers=headers).status_code == status
+
+
+@pytest.mark.parametrize("length,status", [("-1", 400), ("x", 400), (str(10**9), 413)])
+def test_a_wrong_length_is_refused_unread(length, status):
+    with serving("http://127.0.0.1:9") as (address, server):
+        with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as raw:
+            raw.sendall(
+                f"POST /mcp HTTP/1.1\r\nAuthorization: Bearer vfp_x\r\nContent-Length: {length}\r\n\r\n".encode()
+            )
+            assert raw.recv(100).split()[1] == str(status).encode()
+
+
+@pytest.mark.parametrize(
+    "host,key,warned",
+    [("0.0.0.0", "vfp_x", True), ("mcp.example", "vfp_x", True), ("0.0.0.0", None, False), ("::1", "vfp_x", False)]
+    + [(host, "vfp_x", False) for host in ("127.0.0.1", "localhost")],
+)
+def test_lending_the_key_to_a_network_is_warned_about(monkeypatch, capsys, host, key, warned):
+    class Stopped:
+        server_port = 1
+
+        def __init__(self, url, **options):
+            assert options["host"] == host
+
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "HttpServer", Stopped)
+    monkeypatch.delenv("VISIOFIRM_API_KEY", raising=False)
+    assert cli.main(["serve", "--http", "--host", host, *(["--api-key", key] if key else [])]) == 0
+    said = capsys.readouterr().err
+    assert ("warning" in said) == warned and "vfp_x" not in said

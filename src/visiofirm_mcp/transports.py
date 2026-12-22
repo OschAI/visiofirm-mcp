@@ -21,21 +21,22 @@ import logging
 import secrets
 import sys
 import threading
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from visiofirm_mcp.bridge import VisioFirm
+from visiofirm_mcp.bridge import BridgeError, VisioFirm, connection
 from visiofirm_mcp.json_object import JsonObject
-from visiofirm_mcp.protocol import PARSE_ERROR, Session, failure, reply
+from visiofirm_mcp.protocol import INTERNAL_ERROR, PARSE_ERROR, Session, failure, reply
 from visiofirm_mcp.versions import VersionCheck
 
 logger = logging.getLogger(__name__)
 
 SESSION_NOT_FOUND, WRONG_TOKEN = -32001, -32002
-# A client that never says goodbye is forgotten after a day without a request.
-IDLE_SECONDS = 24 * 3600
+# Of one token. Few clients say goodbye; past this, the session its owner has left unused for longest ends.
+MAX_SESSIONS = 1000
+# Of one message. A tool call may carry images, in base64: about 48 MB of them.
+MAX_BYTES = 64 * 1024 * 1024
 
 
 def _answers(session: Session, message: object) -> object:
@@ -52,7 +53,7 @@ def serve_stdio(session: Session) -> None:
             continue
         try:
             message: object = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             answer: object = reply(None, failure(PARSE_ERROR, "Invalid JSON"))
         else:
             answer = _answers(session, message)
@@ -66,7 +67,6 @@ def serve_stdio(session: Session) -> None:
 class _Client:
     token: str
     session: Session
-    last_used: float = field(default_factory=time.monotonic)
 
 
 class HttpServer(ThreadingHTTPServer):
@@ -90,39 +90,42 @@ class HttpServer(ThreadingHTTPServer):
         self.public_url = public_url
         self._track_session = track_session
         self._check_version = VersionCheck()
+        self._connection = connection()
+        # The one used last is at the end.
         self._clients: dict[str, _Client] = {}
         self._lock = threading.Lock()
 
     def connect(self, token: str) -> tuple[str, Session]:
+        """A new session, once VisioFirm has accepted its token: a caller without one takes no room here.
+
+        It is small and never expires, as clients do not start again by themselves.
+        """
+        visiofirm = VisioFirm(self.url, token, transport=self._connection)
+        visiofirm.username()
         session = Session(
-            VisioFirm(self.url, token),
+            visiofirm,
             default_project=self._default_project,
             track_session=self._track_session,
             check_version=self._check_version,
         )
         session_id = secrets.token_urlsafe(24)
-        oldest = time.monotonic() - IDLE_SECONDS
         with self._lock:
-            idle = [key for key, client in self._clients.items() if client.last_used < oldest]
-            gone = [self._clients.pop(key) for key in idle]
+            same = [key for key, client in self._clients.items() if client.token == token]
+            for key in same[: len(same) + 1 - MAX_SESSIONS]:
+                del self._clients[key]
             self._clients[session_id] = _Client(token, session)
-        for client in gone:
-            client.session.visiofirm.close()
         return session_id, session
 
     def client(self, session_id: str) -> _Client | None:
         with self._lock:
-            found = self._clients.get(session_id)
+            found = self._clients.pop(session_id, None)
             if found:
-                found.last_used = time.monotonic()
+                self._clients[session_id] = found
             return found
 
-    def disconnect(self, session_id: str) -> bool:
+    def disconnect(self, session_id: str) -> None:
         with self._lock:
-            found = self._clients.pop(session_id, None)
-        if found:
-            found.session.visiofirm.close()
-        return found is not None
+            self._clients.pop(session_id, None)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -173,8 +176,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.METHOD_NOT_ALLOWED, headers={"Allow": "POST, DELETE"})
 
     def do_DELETE(self) -> None:
-        found = self.server.disconnect(self._session_id())
-        self._send(HTTPStatus.OK if found else HTTPStatus.NOT_FOUND)
+        token = self._token()
+        if not token:
+            self._challenge()
+        elif self._client(token):
+            self.server.disconnect(self._session_id())
+            self._send(HTTPStatus.OK)
 
     def do_POST(self) -> None:
         if self.path.split("?")[0] != "/mcp":
@@ -182,33 +189,58 @@ class _Handler(BaseHTTPRequestHandler):
             return
         token = self._token()
         if not token:
-            metadata = self._resource().rsplit("/mcp", 1)[0] + "/.well-known/oauth-protected-resource"
-            challenge = {"WWW-Authenticate": f'Bearer resource_metadata="{metadata}"'}
-            self._send(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"}, challenge)
+            self._challenge()
             return
         try:
-            message: object = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
-        except ValueError:
-            self._send(HTTPStatus.BAD_REQUEST, reply(None, failure(PARSE_ERROR, "Invalid JSON")))
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BYTES:
+                self._refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, PARSE_ERROR, f"More than {MAX_BYTES} bytes")
+                return
+            # A negative length reads nothing, which is not JSON either.
+            message: object = json.loads(self.rfile.read(max(length, 0)))
+        except (ValueError, RecursionError):
+            self._refuse(HTTPStatus.BAD_REQUEST, PARSE_ERROR, "Invalid JSON")
             return
-        self._answer(token, message)
-
-    def _answer(self, token: str, message: object) -> None:
-        headers = {}
         if _starts(message):
-            headers["Mcp-Session-Id"], session = self.server.connect(token)
-        else:
-            client = self.server.client(self._session_id())
-            if client is None:
-                # Unknown or expired session: tell the client to start over.
-                refused = failure(SESSION_NOT_FOUND, "Session not found; initialize again")
-                self._send(HTTPStatus.NOT_FOUND, reply(None, refused))
-                return
-            if client.token != token:
-                refused = failure(WRONG_TOKEN, "Token does not match this session")
-                self._send(HTTPStatus.FORBIDDEN, reply(None, refused))
-                return
-            session = client.session
+            self._start(token, message)
+        elif client := self._client(token):
+            self._answer(client.session, message)
+
+    def _start(self, token: str, message: object) -> None:
+        try:
+            session_id, session = self.server.connect(token)
+        except (BridgeError, ValueError) as exc:
+            status = exc.status if isinstance(exc, BridgeError) else None
+            if status == HTTPStatus.UNAUTHORIZED:
+                self._challenge()
+            else:
+                forbidden = status == HTTPStatus.FORBIDDEN
+                self._refuse(
+                    HTTPStatus.FORBIDDEN if forbidden else HTTPStatus.SERVICE_UNAVAILABLE, INTERNAL_ERROR, str(exc)
+                )
+            return
+        self._answer(session, message, {"Mcp-Session-Id": session_id})
+
+    def _client(self, token: str) -> _Client | None:
+        """The caller's session; None once it has been refused."""
+        client = self.server.client(self._session_id())
+        if client is None:
+            # Unknown or ended: tell the client to start over.
+            self._refuse(HTTPStatus.NOT_FOUND, SESSION_NOT_FOUND, "Session not found; initialize again")
+        elif client.token != token:
+            self._refuse(HTTPStatus.FORBIDDEN, WRONG_TOKEN, "Token does not match this session")
+            return None
+        return client
+
+    def _challenge(self) -> None:
+        metadata = self._resource().rsplit("/mcp", 1)[0] + "/.well-known/oauth-protected-resource"
+        challenge = {"WWW-Authenticate": f'Bearer resource_metadata="{metadata}"'}
+        self._send(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"}, challenge)
+
+    def _refuse(self, status: int, code: int, message: str) -> None:
+        self._send(status, reply(None, failure(code, message)))
+
+    def _answer(self, session: Session, message: object, headers: dict[str, str] | None = None) -> None:
         answer = _answers(session, message)
         self._send(HTTPStatus.ACCEPTED if answer is None else HTTPStatus.OK, answer, headers)
 

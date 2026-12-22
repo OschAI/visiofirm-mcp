@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ipaddress
 import json
 import logging
 import os
@@ -134,6 +135,13 @@ def _serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
 def _serve_http(args: argparse.Namespace) -> int:
     server = HttpServer(
         args.url,
@@ -145,6 +153,13 @@ def _serve_http(args: argparse.Namespace) -> int:
         track_session=not args.no_session,
     )
     print(f"visiofirm-mcp: http://{args.host}:{server.server_port}/mcp -> {args.url}", file=sys.stderr)
+    if args.api_key and not _is_loopback(args.host):
+        print(
+            f"visiofirm-mcp: warning: anyone who can reach {args.host} acts as the owner of the API key this server "
+            "was given, with no token of their own. To ask each person for theirs, start it without --api-key and "
+            "VISIOFIRM_API_KEY.",
+            file=sys.stderr,
+        )
     with contextlib.suppress(KeyboardInterrupt):
         server.serve_forever()
     return 0

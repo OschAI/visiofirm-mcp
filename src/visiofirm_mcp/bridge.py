@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import httpx
 
@@ -18,6 +19,8 @@ from visiofirm_mcp.json_object import JsonObject, json_object
 logger = logging.getLogger(__name__)
 
 USER_AGENT = "visiofirm-mcp"
+# For what VisioFirm answers at once: its version, and whose token this is.
+QUICK = 10.0
 
 
 class BridgeError(RuntimeError):
@@ -58,8 +61,17 @@ class Tool:
         return [str(name) for name in names] if isinstance(names, list) else []
 
 
+def connection() -> httpx.HTTPTransport:
+    """The sockets and TLS settings, about 0.6 MB: callers may share one, each with a client of its own.
+
+    A refused connection (the server restarting) is tried twice more; a request
+    that reached the server is never resent, so a tool call never runs twice.
+    """
+    return httpx.HTTPTransport(retries=2, limits=httpx.Limits(max_keepalive_connections=20))
+
+
 class VisioFirm:
-    """One caller's connection to VisioFirm."""
+    """One caller's side of VisioFirm."""
 
     def __init__(
         self,
@@ -71,23 +83,23 @@ class VisioFirm:
     ) -> None:
         self.url = url.rstrip("/")
         self.session_id: str | None = None
+        self._timeout = timeout
         self._starting = threading.Lock()
+        if api_key and not (api_key.isascii() and api_key.isprintable()):
+            raise BridgeError("The access token has characters that no token has", 401)
         headers = {"User-Agent": USER_AGENT}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        # A refused connection (the server restarting) is tried twice more; a request
-        # that reached the server is never resent, so a tool call never runs twice.
         self._client = httpx.Client(
             base_url=f"{self.url}/api/v1",
             headers=headers,
-            timeout=timeout,
-            transport=transport or httpx.HTTPTransport(retries=2),
+            transport=transport or connection(),
         )
 
-    def _request(self, method: str, path: str, body: JsonObject | None = None) -> object:
+    def _request(self, method: str, path: str, body: JsonObject | None = None, timeout: float | None = None) -> object:
         headers = {"X-VisioFirm-Agent-Session": self.session_id} if self.session_id else {}
         try:
-            response = self._client.request(method, path, headers=headers, json=body)
+            response = self._client.request(method, path, headers=headers, json=body, timeout=timeout or self._timeout)
         except httpx.HTTPError as exc:
             raise BridgeError(f"Cannot reach VisioFirm at {self.url}: {exc}") from exc
         if response.status_code >= 400:
@@ -98,15 +110,17 @@ class VisioFirm:
             raise BridgeError(f"{self.url} did not answer as VisioFirm does: is the address right?") from exc
         return found
 
-    def _object(self, method: str, path: str, body: JsonObject | None = None) -> JsonObject:
-        return json_object(self._request(method, path, body), f"The answer to {path}")
+    def _object(
+        self, method: str, path: str, body: JsonObject | None = None, timeout: float | None = None
+    ) -> JsonObject:
+        return json_object(self._request(method, path, body, timeout), f"The answer to {path}")
 
     # ---------------------------------------------------------------- API
     def version(self) -> str:
-        return str(self._object("GET", "/health").get("version"))
+        return str(self._object("GET", "/health", timeout=QUICK).get("version"))
 
     def username(self) -> str:
-        return str(self._object("GET", "/me").get("username"))
+        return str(self._object("GET", "/me", timeout=QUICK).get("username"))
 
     def tools(self) -> list[Tool]:
         found = self._request("GET", "/agent/tools")
@@ -115,7 +129,9 @@ class VisioFirm:
         return [Tool.read(item) for item in found]
 
     def call(self, name: str, arguments: JsonObject) -> JsonObject:
-        return self._object("POST", f"/agent/tools/{name}", {"arguments": arguments})
+        # The name is the agent's: encoded, dots too, it cannot lead to another address.
+        path = quote(name, safe="").replace(".", "%2E")
+        return self._object("POST", f"/agent/tools/{path}", {"arguments": arguments})
 
     def ensure_session(self, title: str, project: str | None = None) -> None:
         """Open an agent session, once: it gives provenance ("agent:<id>") and undo. Optional, so
@@ -126,7 +142,7 @@ class VisioFirm:
             body: JsonObject = {"channel": "mcp", "title": title[:200], "project": project}
             try:
                 self.session_id = str(self._object("POST", "/agent/sessions", body)["id"])
-            except (BridgeError, ValueError) as exc:
+            except (BridgeError, ValueError, KeyError) as exc:
                 logger.warning("No agent session, so edits are not credited to the agent: %s", exc)
 
     def close(self) -> None:

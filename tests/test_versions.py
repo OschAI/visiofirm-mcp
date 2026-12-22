@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import httpx
 import pytest
 
@@ -66,3 +68,24 @@ def test_doctor_says_it_too(monkeypatch, capsys):
     monkeypatch.setattr(cli, "VisioFirm", lambda url, key: _visiofirm("2.1.0"))
     assert cli.main(["doctor", "--api-key", "vfp_x"]) == 0
     assert "! visiofirm-mcp 2.0.0 is connected to VisioFirm 2.1.0" in capsys.readouterr().out
+
+
+def test_a_slow_version_holds_nobody_up_and_warns_once(capsys):
+    """Two clients ask at the same time: neither waits for the other."""
+    both = threading.Barrier(2, timeout=5)
+    waited = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        waited.append(request.extensions["timeout"]["read"])
+        both.wait()
+        return httpx.Response(200, json={"version": "2.1.0"})
+
+    check = VersionCheck("2.0.0")
+    bridge = VisioFirm("http://vf.test", "vfp_x", transport=httpx.MockTransport(answer))
+    threads = [threading.Thread(target=check, args=(bridge,)) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(waited) == 2 and max(waited) <= 10
+    assert capsys.readouterr().err.count("warning") == 1

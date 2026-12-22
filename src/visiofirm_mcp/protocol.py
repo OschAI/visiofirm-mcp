@@ -14,6 +14,7 @@ no longer be one file for every system and Python; and it starts in 0.35 s, not
 from __future__ import annotations
 
 import logging
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -99,10 +100,13 @@ class Session:
         """One JSON-RPC message in, one response out (``None`` for notifications)."""
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return reply(None, failure(INVALID_REQUEST, "Not a JSON-RPC 2.0 message"))
-        if message.get("method") is None:
+        method, request_id = message.get("method"), message.get("id")
+        if method is None:
             return None  # a response to something we never send
-        outcome = self._run(str(message["method"]), message)
-        return reply(message["id"], outcome) if "id" in message else None
+        if not isinstance(method, str) or isinstance(request_id, dict | list):
+            return reply(None, failure(INVALID_REQUEST, "The method must be a string, and the id one or a number"))
+        outcome = self._run(method, message)
+        return reply(request_id, outcome) if "id" in message else None
 
     def _run(self, method: str, message: JsonObject) -> JsonObject:
         methods: dict[str, Callable[[JsonObject], JsonObject]] = {
@@ -117,9 +121,15 @@ class Session:
             return {"result": methods[method](_object(message, "params"))}
         except InvalidParams as exc:
             return failure(INVALID_PARAMS, str(exc))
-        except (BridgeError, ValueError) as exc:  # VisioFirm refused, or answered something else
+        except BridgeError as exc:
             logger.warning("%s failed: %s", method, exc)
             return failure(INTERNAL_ERROR, str(exc))
+        except Exception as exc:
+            # The one boundary: no message may end the server for the next one. Where it happened
+            # is logged, and not its text, which may hold what the agent sent.
+            kind = type(exc).__name__
+            logger.error("%s failed: %s\n%s", method, kind, "".join(traceback.format_tb(exc.__traceback__)))
+            return failure(INTERNAL_ERROR, f"visiofirm-mcp could not do this ({kind})")
 
     # ------------------------------------------------------------ methods
     def _initialize(self, params: JsonObject) -> JsonObject:

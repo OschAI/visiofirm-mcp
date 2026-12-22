@@ -45,16 +45,16 @@ class VersionCheck:
     def __init__(self, mine: str = __version__) -> None:
         self._mine = mine
         self._done = False
-        self._checking = threading.Lock()
+        self._saying = threading.Lock()
 
     def __call__(self, visiofirm: VisioFirm) -> None:
-        with self._checking:
-            if self._done:
-                return
-            try:
-                found = mismatch(self._mine, visiofirm.version())
-            except (BridgeError, ValueError):
-                return  # tried again with the next client
-            self._done = True
-            if found:
+        if self._done:
+            return
+        try:
+            found = mismatch(self._mine, visiofirm.version())
+        except (BridgeError, ValueError):
+            return  # tried again at the next listing
+        with self._saying:
+            if found and not self._done:
                 print(f"visiofirm-mcp: warning: {found}", file=sys.stderr, flush=True)
+            self._done = True
