@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -329,4 +330,5 @@ def test_uvx_really_runs_the_server_from_git(tmp_path):
         check=False,
     )
     assert done.returncode == 0, done.stderr[-800:]
-    assert done.stdout.strip() == __version__
+    # Built from the last commit, which may be newer than the copy installed here.
+    assert re.fullmatch(r"\d+\.\d+\.\d+(\.dev\d+\+g\w+)?", done.stdout.strip())
