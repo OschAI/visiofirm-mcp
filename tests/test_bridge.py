@@ -5,7 +5,8 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from visiofirm_mcp.bridge import BridgeError, VisioFirm
+from visiofirm_mcp import bridge
+from visiofirm_mcp.bridge import BridgeError, VisioFirm, connection
 
 
 def _answering(status: int, body: dict, headers: dict | None = None) -> VisioFirm:
@@ -33,3 +34,25 @@ def test_another_server_at_the_address_is_said():
     transport = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>"))
     with pytest.raises(BridgeError, match="is the address right"):
         VisioFirm("http://vf.test", "vfp_x", transport=transport).tools()
+
+
+def test_closing_one_caller_leaves_a_shared_connection_open():
+    class Counted(httpx.MockTransport):
+        closed = 0
+
+        def close(self) -> None:
+            self.closed += 1
+
+    shared = Counted(lambda request: httpx.Response(200, json={"version": "2.0.0"}))
+    first, second = (VisioFirm("http://vf.test", "vfp_x", transport=shared) for _ in range(2))
+    first.close()
+    assert shared.closed == 0 and second.version() == "2.0.0"
+
+
+def test_a_connection_of_its_own_is_closed(monkeypatch):
+    made = connection()
+    closed = []
+    monkeypatch.setattr(made, "close", lambda: closed.append(True))
+    monkeypatch.setattr(bridge, "connection", lambda: made)
+    VisioFirm("http://vf.test", "vfp_x").close()
+    assert closed

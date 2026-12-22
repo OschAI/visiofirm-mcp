@@ -84,6 +84,7 @@ class VisioFirm:
         self.url = url.rstrip("/")
         self.session_id: str | None = None
         self._timeout = timeout
+        self._owns_connection = transport is None
         self._starting = threading.Lock()
         if api_key and not (api_key.isascii() and api_key.isprintable()):
             raise BridgeError("The access token has characters that no token has", 401)
@@ -146,7 +147,8 @@ class VisioFirm:
                 logger.warning("No agent session, so edits are not credited to the agent: %s", exc)
 
     def close(self) -> None:
-        self._client.close()
+        if self._owns_connection:  # one it was lent serves others too
+            self._client.close()
 
 
 def _refusal(response: httpx.Response) -> BridgeError:

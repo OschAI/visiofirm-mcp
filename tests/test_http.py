@@ -7,6 +7,7 @@ import contextlib
 import json
 import socket
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
@@ -143,20 +144,20 @@ def test_the_servers_own_token_is_not_lent_to_a_web_page():
 
 
 def test_a_token_visiofirm_refuses_starts_nothing():
-    with fake_visiofirm() as (url, asked), serving(url) as (address, server):
+    with fake_visiofirm() as (url, fake), serving(url) as (address, server):
         for _ in range(3):
             refused = _start(address, "junk")
             assert refused.status_code == 401 and "resource_metadata" in refused.headers["www-authenticate"]
             assert "mcp-session-id" not in refused.headers
-        assert asked == ["/me"] * 3 and not server._clients
+        assert fake.asked == ["/me"] * 3 and not server._clients
 
 
 def test_a_token_no_header_can_hold_is_refused():
-    with fake_visiofirm() as (url, asked), serving(url) as (address, _):
+    with fake_visiofirm() as (url, fake), serving(url) as (address, _):
         for token in ("vfp_\xe9", "vfp_\x01"):
             sent = {b"Authorization": f"Bearer {token}".encode("latin-1")}
             assert httpx.post(f"{address}/mcp", json=INIT, headers=sent).status_code == 401
-        assert not asked
+        assert not fake.asked
 
 
 def test_an_unreachable_visiofirm_is_said_at_the_start():
@@ -178,15 +179,61 @@ def test_sessions_are_capped_for_each_token(monkeypatch):
         assert _ping(address, theirs, "vfp_other") == 200
 
 
+def _call(address: str, session_id: str, tool: str) -> httpx.Response:
+    call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool}}
+    return httpx.post(
+        f"{address}/mcp", json=call, headers={"Authorization": "Bearer vfp_x", "Mcp-Session-Id": session_id}, timeout=20
+    )
+
+
+def test_a_session_with_a_call_running_is_not_ended(monkeypatch):
+    monkeypatch.setattr(transports, "MAX_SESSIONS", 2)
+    with fake_visiofirm() as (url, fake), serving(url) as (address, _), ThreadPoolExecutor() as pool:
+        busy, idle = (_start(address).headers["mcp-session-id"] for _ in range(2))
+        running = pool.submit(_call, address, busy, "slow")
+        assert fake.started.acquire(timeout=5)
+        assert _ping(address, idle) == 200  # used since the call began
+        newer = _start(address).headers["mcp-session-id"]
+        assert [_ping(address, one) for one in (busy, idle, newer)] == [200, 404, 200]
+        fake.finish.set()
+        assert "result" in running.result().json()
+        # Used when its call ended, so it is not the next to go either.
+        _start(address)
+        assert [_ping(address, one) for one in (busy, newer)] == [200, 404]
+
+
+def test_busy_sessions_may_go_over_the_limit(monkeypatch):
+    monkeypatch.setattr(transports, "MAX_SESSIONS", 1)
+    with fake_visiofirm() as (url, fake), serving(url) as (address, server), ThreadPoolExecutor() as pool:
+        busy = _start(address).headers["mcp-session-id"]
+        running = pool.submit(_call, address, busy, "slow")
+        assert fake.started.acquire(timeout=5)
+        for _ in range(3):
+            _start(address)
+        assert len(server._clients) == 2 and busy in server._clients
+        fake.finish.set()
+        assert "result" in running.result().json()
+        _start(address)
+        assert len(server._clients) == 1
+
+
+def test_a_token_visiofirm_no_longer_accepts_loses_its_sessions():
+    with fake_visiofirm() as (url, fake), serving(url) as (address, server):
+        _start(address)
+        theirs = _start(address, "vfp_other").headers["mcp-session-id"]
+        fake.revoked = True
+        assert _start(address).status_code == 401
+        assert list(server._clients) == [theirs]
+
+
 def test_a_session_does_not_expire_and_keeps_its_agent_session():
-    with fake_visiofirm() as (url, asked), serving(url) as (address, _):
-        call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ok"}}
-        headers = {"Authorization": "Bearer vfp_x", "Mcp-Session-Id": _start(address).headers["mcp-session-id"]}
-        assert "result" in httpx.post(f"{address}/mcp", json=call, headers=headers).json()
+    with fake_visiofirm() as (url, fake), serving(url) as (address, _):
+        session_id = _start(address).headers["mcp-session-id"]
+        assert "result" in _call(address, session_id, "ok").json()
         for _ in range(50):
             _start(address)
-        assert "result" in httpx.post(f"{address}/mcp", json=call, headers=headers).json()
-        assert asked.count("/agent/sessions") == 1  # the same one, so its work can still be undone
+        assert "result" in _call(address, session_id, "ok").json()
+        assert fake.asked.count("/agent/sessions") == 1  # the same one, so its work can still be undone
 
 
 def test_ending_a_session_takes_its_token():

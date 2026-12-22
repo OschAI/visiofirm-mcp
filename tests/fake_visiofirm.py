@@ -23,7 +23,10 @@ class _Answers(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         path = self.path.removeprefix("/api/v1")
         self.server.asked.append(path)
-        if not self.headers.get("Authorization", "").startswith("Bearer vfp_"):
+        if path == "/agent/tools/slow":
+            self.server.started.release()
+            self.server.finish.wait(10)
+        if not self.headers.get("Authorization", "").startswith("Bearer vfp_") or self.server.revoked:
             self._send(401, {"detail": "Not signed in"})
         elif path in self.server.answers:
             self._send(200, self.server.answers[path])
@@ -35,21 +38,26 @@ class _Answers(BaseHTTPRequestHandler):
 
 @contextlib.contextmanager
 def fake_visiofirm(**answers):
-    """Its address, and the paths asked for. A token is good when it starts with vfp_."""
+    """Its address, and the server, which has the paths ``asked`` for. A token is good when it starts with vfp_."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Answers)
     server.daemon_threads = True
     server.asked = []
+    server.revoked = False
+    # A call of the tool "slow" says it has started, and ends when told to.
+    server.started, server.finish = threading.Semaphore(0), threading.Event()
     server.answers = {
         "/health": {"version": "2.0.0"},
         "/me": {"username": "someone"},
         "/agent/tools": [],
         "/agent/sessions": {"id": "s1"},
         "/agent/tools/ok": {"content": [{"type": "text", "text": "done"}]},
+        "/agent/tools/slow": {"content": [{"type": "text", "text": "done"}]},
         **{f"/{name.replace('__', '/')}": answer for name, answer in answers.items()},
     }
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}", server.asked
+        yield f"http://127.0.0.1:{server.server_port}", server
     finally:
+        server.finish.set()
         server.shutdown()
         server.server_close()

@@ -89,7 +89,8 @@ start sets it: `unset VISIOFIRM_API_KEY`), a request without a token uses that k
 server then acts as its owner. The server warns about it on stderr when `--host` is not this machine alone.
 
 VisioFirm checks the token when a client connects, so it has to be running. A message may be up to 64 MB, and
-a token may have 1,000 sessions open; past that, its own least recently used one ends.
+a token may have 1,000 sessions open; past that, its own least recently used one
+ends, but never one with a call running.
 
 ## Configuration
 

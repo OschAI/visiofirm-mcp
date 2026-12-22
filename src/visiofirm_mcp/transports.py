@@ -16,14 +16,17 @@ server when it has one.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import secrets
 import sys
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import TypeGuard
 
 from visiofirm_mcp.bridge import BridgeError, VisioFirm, connection
 from visiofirm_mcp.json_object import JsonObject
@@ -33,7 +36,7 @@ from visiofirm_mcp.versions import VersionCheck
 logger = logging.getLogger(__name__)
 
 SESSION_NOT_FOUND, WRONG_TOKEN = -32001, -32002
-# Of one token. Few clients say goodbye; past this, the session its owner has left unused for longest ends.
+# Of one token. Few clients say goodbye; past this, the one unused for longest ends.
 MAX_SESSIONS = 1000
 # Of one message. A tool call may carry images, in base64: about 48 MB of them.
 MAX_BYTES = 64 * 1024 * 1024
@@ -67,6 +70,7 @@ def serve_stdio(session: Session) -> None:
 class _Client:
     token: str
     session: Session
+    running: int = 0  # its requests being answered
 
 
 class HttpServer(ThreadingHTTPServer):
@@ -101,7 +105,13 @@ class HttpServer(ThreadingHTTPServer):
         It is small and never expires, as clients do not start again by themselves.
         """
         visiofirm = VisioFirm(self.url, token, transport=self._connection)
-        visiofirm.username()
+        try:
+            visiofirm.username()
+        except BridgeError as exc:
+            if exc.status == HTTPStatus.UNAUTHORIZED:  # revoked: its sessions are of no more use
+                with self._lock:
+                    self._end_idle(token, keep=0)
+            raise
         session = Session(
             visiofirm,
             default_project=self._default_project,
@@ -110,18 +120,32 @@ class HttpServer(ThreadingHTTPServer):
         )
         session_id = secrets.token_urlsafe(24)
         with self._lock:
-            same = [key for key, client in self._clients.items() if client.token == token]
-            for key in same[: len(same) + 1 - MAX_SESSIONS]:
-                del self._clients[key]
+            self._end_idle(token, keep=MAX_SESSIONS - 1)
             self._clients[session_id] = _Client(token, session)
         return session_id, session
 
-    def client(self, session_id: str) -> _Client | None:
+    def _end_idle(self, token: str, *, keep: int) -> None:
+        """End the token's sessions past ``keep``, but none with a request running. Needs the lock."""
+        same = [key for key, client in self._clients.items() if client.token == token]
+        idle = [key for key in same if not self._clients[key].running]
+        for key in idle[: max(len(same) - keep, 0)]:
+            del self._clients[key]
+
+    @contextlib.contextmanager
+    def using(self, session_id: str) -> Iterator[_Client | None]:
+        """A session while a request of it runs; afterwards it is the one used last."""
         with self._lock:
-            found = self._clients.pop(session_id, None)
+            found = self._clients.get(session_id)
             if found:
-                self._clients[session_id] = found
-            return found
+                found.running += 1
+        try:
+            yield found
+        finally:
+            with self._lock:
+                if found:
+                    found.running -= 1
+                    if self._clients.pop(session_id, None):  # unless it was ended meanwhile
+                        self._clients[session_id] = found
 
     def disconnect(self, session_id: str) -> None:
         with self._lock:
@@ -179,9 +203,11 @@ class _Handler(BaseHTTPRequestHandler):
         token = self._token()
         if not token:
             self._challenge()
-        elif self._client(token):
-            self.server.disconnect(self._session_id())
-            self._send(HTTPStatus.OK)
+            return
+        with self.server.using(self._session_id()) as client:
+            if self._allowed(client, token):
+                self.server.disconnect(self._session_id())
+                self._send(HTTPStatus.OK)
 
     def do_POST(self) -> None:
         if self.path.split("?")[0] != "/mcp":
@@ -203,8 +229,12 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if _starts(message):
             self._start(token, message)
-        elif client := self._client(token):
-            self._answer(client.session, message)
+            return
+        with self.server.using(self._session_id()) as client:
+            if not self._allowed(client, token):
+                return
+            answer = _answers(client.session, message)
+        self._answer(answer)  # no longer running once the client hears of it
 
     def _start(self, token: str, message: object) -> None:
         try:
@@ -219,18 +249,18 @@ class _Handler(BaseHTTPRequestHandler):
                     HTTPStatus.FORBIDDEN if forbidden else HTTPStatus.SERVICE_UNAVAILABLE, INTERNAL_ERROR, str(exc)
                 )
             return
-        self._answer(session, message, {"Mcp-Session-Id": session_id})
+        self._answer(_answers(session, message), {"Mcp-Session-Id": session_id})
 
-    def _client(self, token: str) -> _Client | None:
-        """The caller's session; None once it has been refused."""
-        client = self.server.client(self._session_id())
+    def _allowed(self, client: _Client | None, token: str) -> TypeGuard[_Client]:
+        """Whether the caller may use this session; refused here if not."""
         if client is None:
             # Unknown or ended: tell the client to start over.
             self._refuse(HTTPStatus.NOT_FOUND, SESSION_NOT_FOUND, "Session not found; initialize again")
         elif client.token != token:
             self._refuse(HTTPStatus.FORBIDDEN, WRONG_TOKEN, "Token does not match this session")
-            return None
-        return client
+        else:
+            return True
+        return False
 
     def _challenge(self) -> None:
         metadata = self._resource().rsplit("/mcp", 1)[0] + "/.well-known/oauth-protected-resource"
@@ -240,8 +270,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _refuse(self, status: int, code: int, message: str) -> None:
         self._send(status, reply(None, failure(code, message)))
 
-    def _answer(self, session: Session, message: object, headers: dict[str, str] | None = None) -> None:
-        answer = _answers(session, message)
+    def _answer(self, answer: object, headers: dict[str, str] | None = None) -> None:
         self._send(HTTPStatus.ACCEPTED if answer is None else HTTPStatus.OK, answer, headers)
 
 
