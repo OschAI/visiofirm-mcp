@@ -33,11 +33,10 @@ covers connecting agents from its settings page. Issues with the tools themselve
 
 ## Requirements
 
-- [VisioFirm](https://github.com/OschAI/VisioFirm) 1.5 or later, reachable over HTTP.
+- [VisioFirm](https://github.com/OschAI/VisioFirm), reachable over HTTP, with the **same first two
+  numbers** as this package: any 2.0.x works with any other 2.0.x. When they differ, the server says so
+  once on stderr, with what to install, and carries on.
 - Python 3.11+, or [uv](https://docs.astral.sh/uv/) to run it without installing anything.
-
-Version 0.2.0b1 is a beta that goes with VisioFirm 2.0.0 beta. Until it is on PyPI, install it from a
-checkout of this repository: `pip install .` where the commands below say `pip install visiofirm-mcp`.
 
 ## Quick start
 
@@ -70,7 +69,8 @@ For any other MCP client, add the server over stdio:
 `claude-desktop` · `cursor` · `windsurf` · `lm-studio` · `vscode`
 
 Config files are backed up before they change. Add `--dry-run` to preview, and use `uninstall <id>` to
-remove the entry. `visiofirm-mcp clients` lists the agents found on this machine.
+remove the entry. `visiofirm-mcp clients` lists the agents found on this machine. Hermes and Goose keep
+their settings in YAML, which needs `pip install "visiofirm-mcp[yaml]"`.
 
 For Claude Desktop, `visiofirm-mcp bundle` writes a one-click `visiofirm.mcpb` that keeps the token in
 the system keychain.
@@ -97,12 +97,13 @@ so each person sees only their own projects.
 ## Development
 
 ```bash
-pip install -e ".[test]"
-VISIOFIRM_PYTHON=/path/to/visiofirm/venv/bin/python pytest
+uv venv && uv pip install -e ".[test]" /path/to/VisioFirm
+.venv/bin/pytest -n 3 --dist loadfile
 ```
 
-The tests start a real VisioFirm server and drive this one with the official MCP SDK, over stdio and
-HTTP.
+The tests start a real VisioFirm server and drive this one with the official MCP SDK's client, over stdio
+and HTTP. `VISIOFIRM_PYTHON` names the Python that has VisioFirm, if it is another. The version comes from
+the git tag: a release is `git tag v2.0.1`, pushed.
 
 ## Licence
 
