@@ -2,18 +2,25 @@
 
 Implements the handshake protocol (``initialize`` / ``notifications/
 initialized``), ``ping``, ``tools/list`` and ``tools/call``, for protocol
-versions 2024-11-05 through 2025-11-25. Small enough to read in one sitting,
-and free of an SDK whose API moves faster than this server needs to.
+versions 2024-11-05 through 2025-11-25. A client that asks for a later one
+(``server/discover``) is told the method is unknown, and falls back to these.
+
+Not built on the official ``mcp`` package (2.4): it needs 26 packages, four of
+them compiled, where this needs httpx alone, so the Claude Desktop bundle would
+no longer be one file for every system and Python; and it starts in 0.35 s, not
+0.05 s, each time an agent starts. The tests use its client.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
 
 from visiofirm_mcp import __version__
-from visiofirm_mcp.bridge import BridgeError, VisioFirm
+from visiofirm_mcp.bridge import BridgeError, Tool, VisioFirm
+from visiofirm_mcp.json_object import JsonObject
+from visiofirm_mcp.versions import VersionCheck
 
 logger = logging.getLogger(__name__)
 
@@ -55,50 +62,70 @@ INSTRUCTIONS = (
 INSTEAD_OF_PROJECT = ("org", "document", "webhook_id")
 
 
+class InvalidParams(ValueError):
+    pass
+
+
+def failure(code: int, message: str) -> JsonObject:
+    return {"error": {"code": code, "message": message}}
+
+
+def reply(request_id: object, outcome: JsonObject) -> JsonObject:
+    return {"jsonrpc": "2.0", "id": request_id, **outcome}
+
+
+def _object(params: JsonObject, key: str) -> JsonObject:
+    found = params.get(key) or {}
+    if not isinstance(found, dict):
+        raise InvalidParams(f"{key} must be an object")
+    return found
+
+
 @dataclass
 class Session:
     """One MCP client's connection state."""
 
     visiofirm: VisioFirm
     protocol_version: str = LATEST
-    client_info: dict[str, Any] = field(default_factory=dict)
-    initialized: bool = False
+    client_name: str = "MCP client"
     default_project: str | None = None
     track_session: bool = True
+    check_version: VersionCheck = field(default_factory=VersionCheck)
     # Tools whose schema has a ``project`` argument, and whether they require it.
     project_tools: dict[str, bool] | None = None
 
     # ----------------------------------------------------------- dispatch
-    def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
+    def handle(self, message: object) -> JsonObject | None:
         """One JSON-RPC message in, one response out (``None`` for notifications)."""
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-            return _error(None, INVALID_REQUEST, "Not a JSON-RPC 2.0 message")
-        method, request_id = message.get("method"), message.get("id")
-        params = message.get("params") or {}
-        if method is None:
+            return reply(None, failure(INVALID_REQUEST, "Not a JSON-RPC 2.0 message"))
+        if message.get("method") is None:
             return None  # a response to something we never send
-        is_notification = "id" not in message
+        outcome = self._run(str(message["method"]), message)
+        return reply(message["id"], outcome) if "id" in message else None
+
+    def _run(self, method: str, message: JsonObject) -> JsonObject:
+        methods: dict[str, Callable[[JsonObject], JsonObject]] = {
+            "initialize": self._initialize,
+            "ping": lambda params: {},
+            "tools/list": lambda params: {"tools": [self._described(tool) for tool in self._catalogue()]},
+            "tools/call": self._call,
+        }
+        if method not in methods:
+            return failure(METHOD_NOT_FOUND, f"Unknown method {method}")
         try:
-            handler = getattr(self, "m_" + method.replace("/", "_"), None)
-            if handler is None:
-                if is_notification:
-                    return None
-                return _error(request_id, METHOD_NOT_FOUND, f"Unknown method {method}")
-            result = handler(params)
+            return {"result": methods[method](_object(message, "params"))}
         except InvalidParams as exc:
-            return None if is_notification else _error(request_id, INVALID_PARAMS, str(exc))
-        except Exception as exc:
-            logger.exception("MCP method %s failed", method)
-            return None if is_notification else _error(request_id, INTERNAL_ERROR, str(exc))
-        if is_notification:
-            return None
-        return {"jsonrpc": "2.0", "id": request_id, "result": result}
+            return failure(INVALID_PARAMS, str(exc))
+        except (BridgeError, ValueError) as exc:  # VisioFirm refused, or answered something else
+            logger.warning("%s failed: %s", method, exc)
+            return failure(INTERNAL_ERROR, str(exc))
 
     # ------------------------------------------------------------ methods
-    def m_initialize(self, params: dict[str, Any]) -> dict[str, Any]:
-        wanted = params.get("protocolVersion") or LATEST
-        self.protocol_version = wanted if wanted in SUPPORTED_VERSIONS else LATEST
-        self.client_info = params.get("clientInfo") or {}
+    def _initialize(self, params: JsonObject) -> JsonObject:
+        wanted = params.get("protocolVersion")
+        self.protocol_version = wanted if isinstance(wanted, str) and wanted in SUPPORTED_VERSIONS else LATEST
+        self.client_name = str(_object(params, "clientInfo").get("name") or self.client_name)
         return {
             "protocolVersion": self.protocol_version,
             "capabilities": {"tools": {"listChanged": False}},
@@ -106,42 +133,34 @@ class Session:
             "instructions": INSTRUCTIONS,
         }
 
-    def m_notifications_initialized(self, params: dict[str, Any]) -> None:
-        self.initialized = True
-
-    def _ensure_session(self) -> None:
-        """Open the VisioFirm agent session on the first tool call, not at connect:
-        clients probe servers (``mcp list``, health checks) without doing anything."""
-        if self.track_session and self.visiofirm.session_id is None:
-            client = self.client_info.get("name") or "MCP client"
-            self.visiofirm.start_session(f"MCP: {client}", self.default_project)
-
-    def m_notifications_cancelled(self, params: dict[str, Any]) -> None:
-        return None
-
-    def m_ping(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {}
-
-    def m_tools_list(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"tools": [self._tool(t) for t in self._catalogue()]}
-
-    def m_tools_call(self, params: dict[str, Any]) -> dict[str, Any]:
+    def _call(self, params: JsonObject) -> JsonObject:
         name = params.get("name")
         if not isinstance(name, str):
             raise InvalidParams("tools/call needs a tool name")
-        arguments = dict(params.get("arguments") or {})
+        arguments = dict(_object(params, "arguments"))
         if self.default_project and self._wants_project(name, arguments):
             arguments["project"] = self.default_project
-        self._ensure_session()
+        if self.track_session:
+            # On the first call, not at connect: clients probe servers (``mcp list``,
+            # health checks) without doing anything.
+            self.visiofirm.ensure_session(f"MCP: {self.client_name}", self.default_project)
         try:
-            result = self.visiofirm.call(name, arguments)
+            return self._result(self.visiofirm.call(name, arguments))
         except BridgeError as exc:
             if exc.status == 404:
                 raise InvalidParams(f"Unknown tool: {name}") from exc
             return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
-        content = [c for c in result.get("content", []) if c.get("type") in ("text", "image")]
-        out: dict[str, Any] = {
-            "content": content or [{"type": "text", "text": ""}],
+
+    # ------------------------------------------------------------ helpers
+    def _result(self, result: JsonObject) -> JsonObject:
+        parts = result.get("content")
+        known = [
+            part
+            for part in (parts if isinstance(parts, list) else [])
+            if isinstance(part, dict) and part.get("type") in ("text", "image")
+        ]
+        out: JsonObject = {
+            "content": known or [{"type": "text", "text": ""}],
             "isError": bool(result.get("isError")),
         }
         structured = result.get("structuredContent")
@@ -149,21 +168,13 @@ class Session:
             out["structuredContent"] = structured
         return out
 
-    # ------------------------------------------------------------ helpers
-    def _catalogue(self) -> list[dict[str, Any]]:
-        try:
-            tools = self.visiofirm.tools()
-        except BridgeError as exc:
-            raise RuntimeError(str(exc)) from exc
-        schemas = {t["name"]: t.get("input_schema") or {} for t in tools}
-        self.project_tools = {
-            name: "project" in schema.get("required", [])
-            for name, schema in schemas.items()
-            if "project" in schema.get("properties", {})
-        }
+    def _catalogue(self) -> list[Tool]:
+        tools = self.visiofirm.tools()
+        self.check_version(self.visiofirm)
+        self.project_tools = {tool.name: "project" in tool.required for tool in tools if "project" in tool.arguments}
         return tools
 
-    def _wants_project(self, name: str, arguments: dict[str, Any]) -> bool:
+    def _wants_project(self, name: str, arguments: JsonObject) -> bool:
         """Whether the default project belongs in this call.
 
         A tool without a ``project`` argument, such as create_project, must not
@@ -177,29 +188,17 @@ class Session:
             return False
         return required or not any(arguments.get(other) for other in INSTEAD_OF_PROJECT)
 
-    def _tool(self, tool: dict[str, Any]) -> dict[str, Any]:
-        schema = tool.get("input_schema") or {"type": "object", "properties": {}}
-        if self.default_project and "project" in schema.get("properties", {}):
-            schema = {**schema, "required": [r for r in schema.get("required", []) if r != "project"]}
-        described: dict[str, Any] = {
-            "name": tool["name"],
-            "description": tool.get("description", ""),
-            "inputSchema": schema,
-        }
+    def _described(self, tool: Tool) -> JsonObject:
+        schema = tool.input_schema
+        if self.default_project and "project" in tool.arguments:
+            schema = {**schema, "required": [name for name in tool.required if name != "project"]}
+        described: JsonObject = {"name": tool.name, "description": tool.description, "inputSchema": schema}
         if self.protocol_version >= "2025-03-26":
             described["annotations"] = {
-                "title": tool["name"].replace("_", " ").capitalize(),
-                "readOnlyHint": tool.get("scope") == "read",
-                "destructiveHint": bool(tool.get("destructive")),
-                "idempotentHint": tool.get("scope") == "read",
+                "title": tool.name.replace("_", " ").capitalize(),
+                "readOnlyHint": tool.read_only,
+                "destructiveHint": tool.destructive,
+                "idempotentHint": tool.read_only,
                 "openWorldHint": False,
             }
         return described
-
-
-class InvalidParams(ValueError):
-    pass
-
-
-def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}

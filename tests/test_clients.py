@@ -11,17 +11,23 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tomllib
+import zipfile
 from pathlib import Path
 
 import pytest
 import yaml
 
+from visiofirm_mcp import __version__
 from visiofirm_mcp import clients as registry
+from visiofirm_mcp.bundle import build
 from visiofirm_mcp.cli import main
+from visiofirm_mcp.launch import launch_for, uvx_command
 
 KEY = "vf_test_key"
 URL = "http://127.0.0.1:9"
+REPOSITORY = "git+https://github.com/OschAI/visiofirm-mcp.git"
 
 
 @pytest.fixture
@@ -29,11 +35,12 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("VISIOFIRM_MCP_HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
     return tmp_path
 
 
 def _launch(**kw):
-    return registry.launch_for(URL, KEY, **kw)
+    return launch_for(URL, KEY, **kw)
 
 
 FILE_CLIENTS = {
@@ -42,19 +49,21 @@ FILE_CLIENTS = {
     "cursor": (".cursor/mcp.json", lambda d: d["mcpServers"]["visiofirm"]),
     "windsurf": (".codeium/windsurf/mcp_config.json", lambda d: d["mcpServers"]["visiofirm"]),
     "lm-studio": (".lmstudio/mcp.json", lambda d: d["mcpServers"]["visiofirm"]),
-    "claude-desktop": (".config/Claude/claude_desktop_config.json", lambda d: d["mcpServers"]["visiofirm"]),
+    "claude-desktop": (None, lambda d: d["mcpServers"]["visiofirm"]),
 }
 
 
 @pytest.mark.parametrize("client_id", sorted(FILE_CLIENTS))
 def test_json_clients(home, client_id):
     path, pick = FILE_CLIENTS[client_id]
-    target = home / path
+    # Claude Desktop's is elsewhere on each system.
+    target = home / path if path else registry._claude_desktop_path()
+    assert target.is_relative_to(home)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps({"theme": "dark", "mcpServers": {"other": {"command": "x"}}}))
     client = registry.find(client_id)
     assert client.detect()
-    client.install(_launch(project="P"))
+    client.setup.install(_launch(project="P"))
     data = json.loads(target.read_text())
     entry = pick(data)
     assert entry["env"] == {"VISIOFIRM_URL": URL, "VISIOFIRM_API_KEY": KEY, "VISIOFIRM_PROJECT": "P"}
@@ -65,13 +74,13 @@ def test_json_clients(home, client_id):
         check=False, args=[entry["command"], *entry["args"], "--version"], capture_output=True, text=True
     )
     assert probe.returncode == 0 and probe.stdout.strip()
-    client.install(_launch())  # idempotent
-    client.uninstall()
+    client.setup.install(_launch())  # idempotent
+    client.setup.uninstall()
     assert "visiofirm" not in json.loads(target.read_text())["mcpServers"]
 
 
 def test_qwen_remote_uses_http_url(home):
-    registry.find("qwen-code").install(_launch(remote_url="https://mcp.example/mcp"))
+    registry.find("qwen-code").setup.install(_launch(remote_url="https://mcp.example/mcp"))
     entry = json.loads((home / ".qwen/settings.json").read_text())["mcpServers"]["visiofirm"]
     assert entry == {"httpUrl": "https://mcp.example/mcp", "headers": {"Authorization": f"Bearer {KEY}"}}
 
@@ -80,7 +89,7 @@ def test_opencode_jsonc(home):
     config = home / ".config/opencode/opencode.jsonc"
     config.parent.mkdir(parents=True)
     config.write_text('{\n  // my settings\n  "model": "x", /* inline */\n  "mcp": {},\n}\n')
-    registry.find("opencode").install(_launch())
+    registry.find("opencode").setup.install(_launch())
     data = json.loads(config.read_text())
     entry = data["mcp"]["visiofirm"]
     assert data["model"] == "x" and entry["type"] == "local" and entry["enabled"] is True
@@ -92,7 +101,7 @@ def test_opencode_real_binary_reads_it(home):
     binary = shutil.which("opencode")
     if not binary:
         pytest.skip("opencode not installed")
-    registry.find("opencode").install(_launch())
+    registry.find("opencode").setup.install(_launch())
     listed = subprocess.run(
         check=False,
         args=[binary, "mcp", "list"],
@@ -116,7 +125,7 @@ def test_yaml_clients(home, client_id, path, section):
     target.parent.mkdir(parents=True)
     target.write_text(yaml.safe_dump({"model": {"default": "x"}, section: {"keep": {"url": "http://x"}}}))
     client = registry.find(client_id)
-    client.install(_launch())
+    client.setup.install(_launch())
     data = yaml.safe_load(target.read_text())
     entry = data[section]["visiofirm"]
     assert data["model"] == {"default": "x"} and "keep" in data[section]
@@ -124,7 +133,7 @@ def test_yaml_clients(home, client_id, path, section):
         assert entry["type"] == "stdio" and entry["envs"]["VISIOFIRM_API_KEY"] == KEY
     else:
         assert entry["env"]["VISIOFIRM_API_KEY"] == KEY
-    client.uninstall()
+    client.setup.uninstall()
     assert "visiofirm" not in yaml.safe_load(target.read_text())[section]
 
 
@@ -132,11 +141,11 @@ def test_claude_code_real_binary(home):
     if not shutil.which("claude"):
         pytest.skip("claude not installed")
     client = registry.find("claude-code")
-    client.install(_launch(project="P"))
+    client.setup.install(_launch(project="P"))
     stored = json.loads((home / ".claude.json").read_text())["mcpServers"]["visiofirm"]
     assert stored["env"]["VISIOFIRM_API_KEY"] == KEY and stored["env"]["VISIOFIRM_PROJECT"] == "P"
-    client.install(_launch())  # replacing an existing entry works
-    client.uninstall()
+    client.setup.install(_launch())  # replacing an existing entry works
+    client.setup.uninstall()
     assert "visiofirm" not in json.loads((home / ".claude.json").read_text()).get("mcpServers", {})
 
 
@@ -144,10 +153,10 @@ def test_codex_real_binary(home):
     if not shutil.which("codex"):
         pytest.skip("codex not installed")
     client = registry.find("codex")
-    client.install(_launch())
+    client.setup.install(_launch())
     config = tomllib.loads((home / ".codex/config.toml").read_text())
     assert config["mcp_servers"]["visiofirm"]["env"]["VISIOFIRM_API_KEY"] == KEY
-    client.uninstall()
+    client.setup.uninstall()
     assert "visiofirm" not in tomllib.loads((home / ".codex/config.toml").read_text()).get("mcp_servers", {})
 
 
@@ -156,10 +165,10 @@ def test_grok_real_binary(home):
     if not binary:
         pytest.skip("grok not installed")
     client = registry.find("grok")
-    client.install(_launch())
+    client.setup.install(_launch())
     config = tomllib.loads((home / ".grok/config.toml").read_text())
     assert config["mcp_servers"]["visiofirm"]["env"]["VISIOFIRM_API_KEY"] == KEY
-    client.uninstall()
+    client.setup.uninstall()
 
 
 def test_cli_install_all_and_dry_run(home, capsys):
@@ -178,6 +187,31 @@ def test_cli_install_all_and_dry_run(home, capsys):
 def test_claude_desktop_refuses_remote(home, capsys):
     assert main(["install", "claude-desktop", "--url", URL, "--remote-url", "https://x/mcp", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)[0]["ok"] is False
+
+
+@pytest.mark.parametrize("text", ["[1, 2]", "{", '{"mcpServers": []}'])
+def test_a_file_that_is_not_understood_is_left_alone(home, capsys, text):
+    target = home / ".qwen/settings.json"
+    target.parent.mkdir()
+    target.write_text(text)
+    if text == '{"mcpServers": []}':  # empty: ours goes in
+        assert main(["install", "qwen-code", "--url", URL, "--api-key", KEY]) == 0
+        return
+    assert main(["install", "qwen-code", "--url", URL, "--api-key", KEY]) == 1
+    assert "✗ qwen-code" in capsys.readouterr().out and target.read_text() == text
+
+
+def test_a_file_keeps_its_accents(home):
+    target = home / ".hermes/config.yaml"
+    target.parent.mkdir()
+    target.write_text("name: Zoé\n", encoding="utf-8")
+    registry.find("hermes").setup.install(_launch())
+    assert yaml.safe_load(target.read_text(encoding="utf-8"))["name"] == "Zoé"
+
+
+def test_an_unknown_client_is_named_without_a_traceback(home, capsys):
+    assert main(["uninstall", "nope"]) == 1
+    assert "Unknown client 'nope'; known: claude-code, codex" in capsys.readouterr().err
 
 
 def test_clients_listing(home, capsys):
@@ -204,11 +238,6 @@ def test_clients_listing(home, capsys):
 
 
 def test_bundle(tmp_path):
-    import zipfile
-
-    out = registry  # keep import order tidy
-    from visiofirm_mcp.bundle import build
-
     path = build(tmp_path / "visiofirm.mcpb", default_url="http://vf.local:8000")
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
@@ -224,7 +253,7 @@ def test_bundle(tmp_path):
     init = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
     done = subprocess.run(
         check=False,
-        args=["python3", "-I", str(extracted / "server/main.py")],
+        args=[sys.executable, "-I", str(extracted / "server/main.py")],
         input=init + "\n",
         capture_output=True,
         text=True,
@@ -232,23 +261,24 @@ def test_bundle(tmp_path):
         timeout=60,
     )
     assert json.loads(done.stdout)["result"]["serverInfo"]["name"] == "visiofirm", done.stderr
-    del out
-    assert Path(path).stat().st_size > 10_000
+    assert manifest["version"] == __version__
+    # What typing_extensions brings to 3.11 is there, though the Python building it may not need it.
+    assert "server/lib/typing_extensions.py" in names
 
 
 # ------------------------------------------------------------------ uvx launcher
 def test_uvx_command_for_each_source(monkeypatch):
     monkeypatch.delenv("VISIOFIRM_MCP_SOURCE", raising=False)
     # The default is the PyPI release, run directly.
-    assert registry.uvx_command() == ["uvx", "visiofirm-mcp"]
+    assert uvx_command() == ["uvx", "visiofirm-mcp"]
     # A PyPI name, with or without a version, runs directly.
-    assert registry.uvx_command("visiofirm-mcp") == ["uvx", "visiofirm-mcp"]
-    assert registry.uvx_command("visiofirm-mcp==0.2.0") == ["uvx", "visiofirm-mcp==0.2.0"]
-    assert registry.uvx_command("visiofirm-mcp@latest") == ["uvx", "visiofirm-mcp@latest"]
+    assert uvx_command("visiofirm-mcp") == ["uvx", "visiofirm-mcp"]
+    assert uvx_command("visiofirm-mcp==0.2.0") == ["uvx", "visiofirm-mcp==0.2.0"]
+    assert uvx_command("visiofirm-mcp@latest") == ["uvx", "visiofirm-mcp@latest"]
     # Anything else goes through --from; the environment sets the default.
-    assert registry.uvx_command("/src/visiofirm-mcp") == ["uvx", "--from", "/src/visiofirm-mcp", "visiofirm-mcp"]
-    monkeypatch.setenv("VISIOFIRM_MCP_SOURCE", registry.REPOSITORY)
-    assert registry.uvx_command() == ["uvx", "--from", registry.REPOSITORY, "visiofirm-mcp"]
+    assert uvx_command("/src/visiofirm-mcp") == ["uvx", "--from", "/src/visiofirm-mcp", "visiofirm-mcp"]
+    monkeypatch.setenv("VISIOFIRM_MCP_SOURCE", REPOSITORY)
+    assert uvx_command() == ["uvx", "--from", REPOSITORY, "visiofirm-mcp"]
 
 
 def test_snippets_use_uvx_and_install_uses_the_local_copy(home, capsys, monkeypatch):
@@ -259,9 +289,9 @@ def test_snippets_use_uvx_and_install_uses_the_local_copy(home, capsys, monkeypa
     desktop = json.loads(listed["claude-desktop"]["snippet"].split("\n", 1)[1])["mcpServers"]["visiofirm"]
     assert desktop["command"] == "uvx" and desktop["args"][-1] == "visiofirm-mcp"
 
-    assert main(["clients", "--json", "--url", URL, "--api-key", KEY, "--source", registry.REPOSITORY]) == 0
+    assert main(["clients", "--json", "--url", URL, "--api-key", KEY, "--source", REPOSITORY]) == 0
     listed = {c["id"]: c for c in json.loads(capsys.readouterr().out)}
-    assert f"-- uvx --from {registry.REPOSITORY} visiofirm-mcp" in listed["claude-code"]["snippet"]
+    assert f"-- uvx --from {REPOSITORY} visiofirm-mcp" in listed["claude-code"]["snippet"]
 
     # install writes the copy installed here unless asked for uvx.
     (home / ".qwen").mkdir()
@@ -289,7 +319,7 @@ def test_uvx_really_runs_the_server_from_git(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     if not (repo / ".git").exists():
         pytest.skip("not a git checkout")
-    argv = registry.uvx_command(f"git+file://{repo}")
+    argv = uvx_command(f"git+file://{repo}")
     done = subprocess.run(
         [*argv, "--version"],
         capture_output=True,
@@ -299,6 +329,4 @@ def test_uvx_really_runs_the_server_from_git(tmp_path):
         check=False,
     )
     assert done.returncode == 0, done.stderr[-800:]
-    from visiofirm_mcp import __version__
-
     assert done.stdout.strip() == __version__

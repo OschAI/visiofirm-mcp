@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -22,15 +23,14 @@ import pytest
 
 PYTHON = os.environ.get("VISIOFIRM_PYTHON", sys.executable)
 
-SETUP = r"""
-import sys
-from visiofirm.models.user import create_user, generate_api_key, get_user_by_username, init_db
-init_db()
-for username in ("mcpuser", "other"):
-    create_user("M", "C", username, f"{username}@test.local", "pw", "acme")
-print(generate_api_key(get_user_by_username("mcpuser").id))
-print(generate_api_key(get_user_by_username("other").id))
-"""
+
+def _account(env: dict[str, str], username: str) -> str:
+    """A new account's API key. The first account administers the install."""
+    command = [PYTHON, "-m", "visiofirm", "users", "add", "--username", username, "--email", f"{username}@mcp.test"]
+    made = subprocess.run(
+        [*command, "--password", "pw-for-tests", "--api-key"], env=env, capture_output=True, text=True, check=True
+    )
+    return re.search(r"API key: (\S+)", made.stdout + made.stderr)[1]
 
 
 def _free_port() -> int:
@@ -53,8 +53,7 @@ def _png(seed: int) -> bytes:
 def visiofirm():
     cache = Path(tempfile.mkdtemp(prefix="vf-mcp-tests-"))
     env = {**os.environ, "VISIOFIRM_CACHE_DIR": str(cache)}
-    keys = subprocess.run([PYTHON, "-c", SETUP], env=env, capture_output=True, text=True, check=True)
-    key, other_key = keys.stdout.split()[-2:]
+    key, other_key = _account(env, "mcpuser"), _account(env, "other")
     port = _free_port()
     # The server's log goes to a file: an undrained pipe fills (download
     # progress bars, warnings) and then blocks the server mid-request.
@@ -109,7 +108,15 @@ def visiofirm():
     assert (
         api.post("/projects/McpTasks/images", files=[("files", ("t0.png", _png(7), "image/png"))]).json()["added"] == 1
     )
-    yield {"url": url, "key": key, "other_key": other_key, "api": api, "project": "McpPlay", "env": env}
+    yield {
+        "url": url,
+        "key": key,
+        "other_key": other_key,
+        "api": api,
+        "project": "McpPlay",
+        "python": PYTHON,
+        "env": env,
+    }
     api.close()
     server.terminate()
     try:

@@ -21,14 +21,25 @@ instead. ``--source`` (or ``VISIOFIRM_MCP_SOURCE``) says where uvx gets it.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-from visiofirm_mcp import __version__
+from visiofirm_mcp import __version__, bundle, clients
+from visiofirm_mcp.bridge import BridgeError, VisioFirm
+from visiofirm_mcp.json_object import JsonObject
+from visiofirm_mcp.launch import LAUNCHERS, Launch, launch_for
+from visiofirm_mcp.protocol import Session
+from visiofirm_mcp.transports import HttpServer, serve_stdio
+from visiofirm_mcp.versions import mismatch
+
+# What installing into an agent, or building the bundle, fails with.
+FAILURES = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
 
 def _common(parser: argparse.ArgumentParser) -> None:
@@ -50,7 +61,7 @@ def _common(parser: argparse.ArgumentParser) -> None:
 def _launcher(parser: argparse.ArgumentParser, *, default: str) -> None:
     parser.add_argument(
         "--launcher",
-        choices=("local", "uvx"),
+        choices=LAUNCHERS,
         default=default,
         help=f"How the agent starts the server: the copy installed here, or uvx (default: {default}).",
     )
@@ -80,11 +91,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--public-url", help="This server's public /mcp URL (for OAuth metadata).")
     serve.add_argument("--no-session", action="store_true", help="Do not open a VisioFirm agent session.")
 
-    clients = sub.add_parser("clients", help="List MCP clients and whether they are installed here.")
-    _common(clients)
-    clients.add_argument("--json", action="store_true")
-    clients.add_argument("--remote-url", help="Show snippets for a remote HTTP server instead of stdio.")
-    _launcher(clients, default="uvx")
+    listing = sub.add_parser("clients", help="List MCP clients and whether they are installed here.")
+    _common(listing)
+    listing.add_argument("--json", action="store_true")
+    listing.add_argument("--remote-url", help="Show snippets for a remote HTTP server instead of stdio.")
+    _launcher(listing, default="uvx")
 
     install = sub.add_parser("install", help="Register this server with an agent.")
     _common(install)
@@ -98,111 +109,140 @@ def build_parser() -> argparse.ArgumentParser:
     uninstall = sub.add_parser("uninstall", help="Remove this server from an agent.")
     uninstall.add_argument("client")
 
-    bundle = sub.add_parser("bundle", help="Build a Claude Desktop extension (.mcpb).")
-    bundle.add_argument("--out", default="visiofirm.mcpb")
-    bundle.add_argument("--default-url", default=os.environ.get("VISIOFIRM_URL", "http://localhost:8000"))
+    desktop = sub.add_parser("bundle", help="Build a Claude Desktop extension (.mcpb).")
+    desktop.add_argument("--out", default="visiofirm.mcpb")
+    desktop.add_argument("--default-url", default=os.environ.get("VISIOFIRM_URL", "http://localhost:8000"))
 
     doctor = sub.add_parser("doctor", help="Check the connection to VisioFirm.")
     _common(doctor)
     return parser
 
 
-def _serve(args: argparse.Namespace) -> int:
-    from visiofirm_mcp.bridge import VisioFirm
-    from visiofirm_mcp.protocol import Session
-    from visiofirm_mcp.transports import serve_http, serve_stdio
+def _fail(message: str, code: int) -> int:
+    print(message, file=sys.stderr)
+    return code
 
+
+def _serve(args: argparse.Namespace) -> int:
     logging.basicConfig(level=os.environ.get("VISIOFIRM_MCP_LOG", "WARNING"), stream=sys.stderr)
     if args.http:
-        server = serve_http(
-            args.url,
-            host=args.host,
-            port=args.port,
-            api_key=args.api_key,
-            default_project=args.project,
-            public_url=args.public_url,
-        )
-        print(f"visiofirm-mcp: http://{args.host}:{server.server_port}/mcp -> {args.url}", file=sys.stderr)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        return 0
+        return _serve_http(args)
     if not args.api_key:
-        print("visiofirm-mcp: set VISIOFIRM_API_KEY (or --api-key)", file=sys.stderr)
-        return 2
-    serve_stdio(
-        Session(VisioFirm(args.url, args.api_key), default_project=args.project, track_session=not args.no_session)
-    )
+        return _fail("visiofirm-mcp: set VISIOFIRM_API_KEY (or --api-key)", 2)
+    visiofirm = VisioFirm(args.url, args.api_key)
+    serve_stdio(Session(visiofirm, default_project=args.project, track_session=not args.no_session))
     return 0
 
 
-def _install(args: argparse.Namespace) -> int:
-    from visiofirm_mcp import clients as registry
-
-    if not args.remote_url and not args.api_key:
-        print(
-            "Set VISIOFIRM_API_KEY (or --api-key) first; make an access token under Settings > Security in VisioFirm.",
-            file=sys.stderr,
-        )
-        return 2
-    if args.launcher == "uvx" and not args.remote_url and not args.dry_run and not shutil.which("uvx"):
-        print(
-            "uvx is not installed here: install uv (https://docs.astral.sh/uv/) or use --launcher local.",
-            file=sys.stderr,
-        )
-        return 2
-    launch = registry.launch_for(
+def _serve_http(args: argparse.Namespace) -> int:
+    server = HttpServer(
         args.url,
-        args.api_key or "",
+        host=args.host,
+        port=args.port,
+        api_key=args.api_key,
+        default_project=args.project,
+        public_url=args.public_url,
+        track_session=not args.no_session,
+    )
+    print(f"visiofirm-mcp: http://{args.host}:{server.server_port}/mcp -> {args.url}", file=sys.stderr)
+    with contextlib.suppress(KeyboardInterrupt):
+        server.serve_forever()
+    return 0
+
+
+def _launch(args: argparse.Namespace, api_key: str) -> Launch:
+    return launch_for(
+        args.url,
+        api_key,
         project=args.project,
         remote_url=args.remote_url,
         launcher=args.launcher,
         origin=args.source,
     )
-    targets = [c for c in registry.clients() if c.detect()] if args.all else [registry.find(args.client)]
+
+
+def _install(args: argparse.Namespace) -> int:
+    if not args.client and not args.all:
+        return _fail("Name a client or pass --all", 2)
+    if not args.remote_url and not args.api_key:
+        return _fail(
+            "Set VISIOFIRM_API_KEY (or --api-key) first; make an access token under Settings > Security in VisioFirm.",
+            2,
+        )
+    if args.launcher == "uvx" and not args.remote_url and not args.dry_run and not shutil.which("uvx"):
+        return _fail("uvx is not installed here: install uv (https://docs.astral.sh/uv/) or use --launcher local.", 2)
+    targets = [client for client in clients.CLIENTS if client.detect()] if args.all else [clients.find(args.client)]
     if not targets:
-        print("No supported MCP client detected on this machine.", file=sys.stderr)
-        return 1
-    results, failed = [], False
-    for client in targets:
-        if launch.remote and not client.remote_ok:
-            results.append({"client": client.id, "ok": False, "message": "needs a local (stdio) install"})
-            continue
-        if args.dry_run:
-            results.append({"client": client.id, "ok": True, "message": client.snippet(launch), "dry_run": True})
-            continue
-        try:
-            results.append({"client": client.id, "ok": True, "message": client.install(launch), "note": client.note})
-        except Exception as exc:  # noqa: BLE001 - report every client's outcome
-            failed = True
-            results.append({"client": client.id, "ok": False, "message": str(exc)})
+        return _fail("No supported MCP client detected on this machine.", 1)
+    launch = _launch(args, args.api_key or "")
+    results = [_install_one(client, launch, dry_run=args.dry_run) for client in targets]
     if args.json:
-        print(json.dumps(results))
+        print(json.dumps([found for _, found in results]))
     else:
-        for r in results:
-            print(
-                f"{'✓' if r['ok'] else '✗'} {r['client']}: {r['message']}"
-                + (f"\n  {r['note']}" if r.get("note") else "")
-            )
-    return 1 if failed else 0
+        for _, found in results:
+            note = f"\n  {found['note']}" if found.get("note") else ""
+            print(f"{'✓' if found['ok'] else '✗'} {found['client']}: {found['message']}{note}")
+    return 1 if any(failed for failed, _ in results) else 0
+
+
+def _install_one(client: clients.Client, launch: Launch, *, dry_run: bool) -> tuple[bool, JsonObject]:
+    """Whether it failed, and what to report."""
+    if launch.url and not client.remote_ok:
+        return False, {"client": client.id, "ok": False, "message": "needs a local (stdio) install"}
+    if dry_run:
+        return False, {"client": client.id, "ok": True, "message": client.setup.snippet(launch), "dry_run": True}
+    try:
+        done = client.setup.install(launch)
+    except FAILURES as exc:  # the other agents are still done
+        return True, {"client": client.id, "ok": False, "message": str(exc)}
+    return False, {"client": client.id, "ok": True, "message": done, "note": client.note}
+
+
+def _uninstall(args: argparse.Namespace) -> int:
+    print(clients.find(args.client).setup.uninstall())
+    return 0
+
+
+def _clients(args: argparse.Namespace) -> int:
+    found = clients.describe(_launch(args, args.api_key or "<API_KEY>"))
+    if args.json:
+        print(json.dumps(found))
+    else:
+        for client in found:
+            print(f"{'●' if client['detected'] else '○'} {client['id']:<15} {client['name']}")
+    return 0
+
+
+def _bundle(args: argparse.Namespace) -> int:
+    print(bundle.build(Path(args.out), default_url=args.default_url))
+    return 0
 
 
 def _doctor(args: argparse.Namespace) -> int:
-    from visiofirm_mcp.bridge import BridgeError, VisioFirm
-
-    vf = VisioFirm(args.url, args.api_key)
+    visiofirm = VisioFirm(args.url, args.api_key)
     try:
-        health = vf.health()
-        print(f"✓ VisioFirm {health.get('version')} at {args.url}")
-        me = vf.me()
-        print(f"✓ signed in as {me.get('username')}")
-        tools = vf.tools()
-        print(f"✓ {len(tools)} tools: {', '.join(t['name'] for t in tools)}")
+        version = visiofirm.version()
+        print(f"✓ VisioFirm {version} at {args.url}")
+        warning = mismatch(__version__, version)
+        if warning:
+            print(f"! {warning}")
+        print(f"✓ signed in as {visiofirm.username()}")
+        tools = visiofirm.tools()
+        print(f"✓ {len(tools)} tools: {', '.join(tool.name for tool in tools)}")
     except BridgeError as exc:
         print(f"✗ {exc}")
         return 1
     return 0
+
+
+COMMANDS = {
+    "serve": _serve,
+    "clients": _clients,
+    "install": _install,
+    "uninstall": _uninstall,
+    "bundle": _bundle,
+    "doctor": _doctor,
+}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -210,42 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0].startswith("--") and argv[0] not in ("--help", "--version"):
         argv = ["serve", *argv]
     args = build_parser().parse_args(argv)
-    if args.command == "serve":
-        return _serve(args)
-    if args.command == "install":
-        if not args.client and not args.all:
-            print("Name a client or pass --all", file=sys.stderr)
-            return 2
-        return _install(args)
-    if args.command == "uninstall":
-        from visiofirm_mcp import clients as registry
-
-        print(registry.find(args.client).uninstall())
-        return 0
-    if args.command == "clients":
-        from visiofirm_mcp import clients as registry
-
-        launch = registry.launch_for(
-            args.url,
-            args.api_key or "<API_KEY>",
-            project=args.project,
-            remote_url=args.remote_url,
-            launcher=args.launcher,
-            origin=args.source,
-        )
-        found = registry.describe(launch)
-        if args.json:
-            print(json.dumps(found))
-        else:
-            for c in found:
-                print(f"{'●' if c['detected'] else '○'} {c['id']:<15} {c['name']}")
-        return 0
-    if args.command == "bundle":
-        from visiofirm_mcp.bundle import build
-
-        print(build(Path(args.out), default_url=args.default_url))
-        return 0
-    if args.command == "doctor":
-        return _doctor(args)
-    build_parser().print_help()
-    return 0
+    try:
+        return COMMANDS[args.command](args)
+    except FAILURES as exc:
+        return _fail(f"visiofirm-mcp: {exc}", 1)
