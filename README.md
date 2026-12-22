@@ -84,6 +84,13 @@ visiofirm-mcp serve --http --host 0.0.0.0 --port 8765 --url http://visiofirm.int
 Clients connect to `http://<host>:8765/mcp` and send their own token as `Authorization: Bearer ...`,
 so each person sees only their own projects.
 
+**Start it without an API key.** With `--api-key`, or `VISIOFIRM_API_KEY` in its environment (the quick
+start sets it: `unset VISIOFIRM_API_KEY`), a request without a token uses that key: anyone who can reach the
+server then acts as its owner. The server warns about it on stderr when `--host` is not this machine alone.
+
+VisioFirm checks the token when a client connects, so it has to be running. A message may be up to 64 MB, and
+a token may have 1,000 sessions open; past that, its own least recently used one ends.
+
 ## Configuration
 
 | Flag | Environment | Purpose |
