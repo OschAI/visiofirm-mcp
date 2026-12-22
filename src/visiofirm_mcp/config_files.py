@@ -52,10 +52,11 @@ class ConfigFile:
         return f"# {self.path_of()}\n" + self.format.dump({self.section: {NAME: self.entry_of(launch)}})
 
     def _read(self, path: Path) -> tuple[JsonObject, JsonObject]:
-        """The whole file and our section of it, each empty when missing."""
+        """The whole file and our section of it, each empty when missing or, for the section, null."""
         text = path.read_text(encoding="utf-8") if path.exists() else ""
-        data = json_object(self.format.load(text) or {}, str(path)) if text.strip() else {}
-        return data, json_object(data.get(self.section) or {}, f"{self.section} in {path}")
+        data = json_object(self.format.load(text), str(path)) if text.strip() else {}
+        section = data.get(self.section)
+        return data, {} if section is None else json_object(section, f"{self.section} in {path}")
 
     def _write(self, path: Path, data: JsonObject) -> str:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,33 +74,14 @@ def _load_json(text: str) -> object:
     return found
 
 
+STRING = r'"(?:\\.|[^"\\])*"'
+
+
 def _strip_jsonc(text: str) -> str:
-    """Remove // and /* */ comments and trailing commas, outside strings."""
-    out, i, in_string = [], 0, False
-    while i < len(text):
-        ch = text[i]
-        if in_string:
-            out.append(ch)
-            if ch == "\\" and i + 1 < len(text):
-                out.append(text[i + 1])
-                i += 1
-            elif ch == '"':
-                in_string = False
-        elif ch == '"':
-            in_string = True
-            out.append(ch)
-        elif text.startswith("//", i):
-            while i < len(text) and text[i] != "\n":
-                i += 1
-            continue
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            i = len(text) if end < 0 else end + 2
-            continue
-        else:
-            out.append(ch)
-        i += 1
-    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+    """Remove // and /* */ comments, then trailing commas, outside strings."""
+    for removed in (r"//[^\n]*|/\*.*?(?:\*/|\Z)", r",(?=\s*[}\]])"):
+        text = re.sub(f"({STRING})|{removed}", lambda found: found[1] or "", text, flags=re.DOTALL)
+    return text
 
 
 def _load_yaml(text: str) -> object:
@@ -111,7 +93,7 @@ def _load_yaml(text: str) -> object:
         found: object = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ValueError(f"not valid YAML: {exc}") from exc
-    return found
+    return {} if found is None else found  # nothing but comments
 
 
 def _dump_yaml(data: JsonObject) -> str:

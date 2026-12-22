@@ -220,6 +220,7 @@ CLIENTS = (
         "terminal",
         _has("gemini", ".gemini"),
         _json(".gemini/settings.json", _qwen_entry),
+        note="Comments in settings.json are not preserved; a backup is written first.",
     ),
     Client(
         "opencode",
@@ -235,7 +236,8 @@ CLIENTS = (
         "terminal",
         _has("hermes", ".hermes"),
         _yaml(".hermes/config.yaml", "mcp_servers", _std_entry),
-        note="Run /reload-mcp in an open Hermes chat afterwards.",
+        note="Run /reload-mcp in an open Hermes chat afterwards. "
+        "Comments in config.yaml are not preserved; a backup is written first.",
     ),
     Client(
         "goose",
@@ -243,6 +245,7 @@ CLIENTS = (
         "desktop",
         _has("goose", ".config/goose"),
         _yaml(".config/goose/config.yaml", "extensions", _goose_entry),
+        note="Comments in config.yaml are not preserved; a backup is written first.",
     ),
     Client(
         "claude-desktop",

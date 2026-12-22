@@ -190,16 +190,62 @@ def test_claude_desktop_refuses_remote(home, capsys):
     assert json.loads(capsys.readouterr().out)[0]["ok"] is False
 
 
-@pytest.mark.parametrize("text", ["[1, 2]", "{", '{"mcpServers": []}'])
+REFUSED = ["[1, 2]", "[]", "false", "null", "{", '{"mcpServers": []}', '{"mcpServers": false}', '{"mcpServers": ""}']
+
+
+@pytest.mark.parametrize("text", REFUSED)
 def test_a_file_that_is_not_understood_is_left_alone(home, capsys, text):
     target = home / ".qwen/settings.json"
     target.parent.mkdir()
     target.write_text(text)
-    if text == '{"mcpServers": []}':  # empty: ours goes in
-        assert main(["install", "qwen-code", "--url", URL, "--api-key", KEY]) == 0
-        return
     assert main(["install", "qwen-code", "--url", URL, "--api-key", KEY]) == 1
     assert "✗ qwen-code" in capsys.readouterr().out and target.read_text() == text
+    assert main(["uninstall", "qwen-code"]) == 1 and target.read_text() == text
+
+
+@pytest.mark.parametrize(
+    "client_id,path,text",
+    [
+        ("qwen-code", ".qwen/settings.json", " \n"),
+        ("qwen-code", ".qwen/settings.json", '{"mcpServers": null}'),
+        ("hermes", ".hermes/config.yaml", "# only a comment\n"),
+        ("hermes", ".hermes/config.yaml", "mcp_servers:\n"),
+    ],
+)
+def test_what_is_empty_is_filled(home, client_id, path, text):
+    target = home / path
+    target.parent.mkdir()
+    target.write_text(text)
+    registry.find(client_id).setup.install(_launch())
+    assert "visiofirm" in target.read_text()
+
+
+def test_a_list_in_yaml_is_refused(home):
+    target = home / ".hermes/config.yaml"
+    target.parent.mkdir()
+    for text in ("[]\n", "mcp_servers: []\n", "mcp_servers: false\n"):
+        target.write_text(text)
+        with pytest.raises(ValueError, match="is not a JSON object"):
+            registry.find("hermes").setup.install(_launch())
+        assert target.read_text() == text
+
+
+def test_only_commas_outside_strings_are_dropped(home):
+    target = home / ".qwen/settings.json"
+    target.parent.mkdir()
+    target.write_text(r"""{
+      "glob": "**/*.{js,}", "list": "[a, ]", "quote": "\",}", "url": "http://x/*y*/", // note, }
+      "rows": [1, 2, /* last */ ],
+    }""")
+    registry.find("qwen-code").setup.install(_launch())
+    found = json.loads(target.read_text())
+    assert (found["glob"], found["list"], found["quote"]) == ("**/*.{js,}", "[a, ]", '",}')
+    assert found["url"] == "http://x/*y*/" and found["rows"] == [1, 2]
+
+
+def test_who_loses_comments_is_told():
+    for client_id in ("opencode", "gemini-cli", "hermes", "goose"):
+        assert "omments" in registry.find(client_id).note, client_id
 
 
 def test_a_file_keeps_its_accents(home):
