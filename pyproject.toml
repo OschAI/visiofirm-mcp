@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77", "setuptools_scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "visiofirm-mcp"
-version = "0.2.0b1"
+dynamic = ["version"]
 description = "MCP server for VisioFirm: label computer-vision datasets from any AI agent."
 readme = "README.md"
 license = "Apache-2.0"
@@ -14,7 +14,7 @@ keywords = ["mcp", "visiofirm", "annotation", "computer-vision", "agents"]
 
 [project.optional-dependencies]
 yaml = ["PyYAML>=6"]
-test = ["pytest>=8", "mcp>=1.20", "PyYAML>=6", "numpy>=1.26", "Pillow>=10"]
+test = ["pytest>=8", "pytest-xdist>=3.6", "mcp>=2.4", "PyYAML>=6", "numpy>=1.26", "Pillow>=10"]
 
 [project.scripts]
 visiofirm-mcp = "visiofirm_mcp.cli:main"
@@ -22,5 +22,56 @@ visiofirm-mcp = "visiofirm_mcp.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# The git tag is the version, as in VisioFirm: a release is a tag and nothing else.
+[tool.setuptools_scm]
+version_file = "src/visiofirm_mcp/_version.py"
+# A source archive without .git cannot know it: an obviously wrong one, not a failed install.
+fallback_version = "0.0.0+unknown"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 [tool.ruff]
 line-length = 120
+target-version = "py311"
+
+# The rules and limits of VisioFirm.
+[tool.ruff.lint]
+select = ["F", "E9", "B", "UP", "I", "C901", "PLR0915"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.pylint]
+max-statements = 50
+
+[tool.mypy]
+strict = true
+disallow_any_explicit = true
+python_version = "3.11"
+mypy_path = "src"
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["visiofirm_mcp._version"]
+ignore_errors = true
+
+[tool.vulture]
+paths = ["src", "tests"]
+exclude = ["*/_version.py"]
+min_confidence = 80
+
+[tool.importlinter]
+root_package = "visiofirm_mcp"
+
+[[tool.importlinter.contracts]]
+name = "Each module imports only from those below it"
+type = "layers"
+layers = [
+    "visiofirm_mcp.cli",
+    "visiofirm_mcp.bundle | visiofirm_mcp.clients | visiofirm_mcp.transports",
+    "visiofirm_mcp.config_files | visiofirm_mcp.protocol",
+    "visiofirm_mcp.launch | visiofirm_mcp.versions",
+    "visiofirm_mcp.bridge",
+    "visiofirm_mcp.json_object",
+]

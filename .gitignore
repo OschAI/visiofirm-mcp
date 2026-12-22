@@ -4,3 +4,4 @@ dist/
 build/
 *.mcpb
 .venv/
+src/visiofirm_mcp/_version.py
