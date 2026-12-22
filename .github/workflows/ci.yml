@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
   pull_request:
   workflow_dispatch:
 
@@ -10,51 +10,78 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
+
+# Named explicitly, bash runs with pipefail: a failure before a pipe fails the step.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The VisioFirm the tests start: the only place that names it. The branch release/2.0.0 does not
+  # exist until VisioFirm's release is prepared, and the tests job fails until then.
+  # Once 2.0.0 is on PyPI: "visiofirm==2.0.*"
+  VISIOFIRM: visiofirm @ git+https://github.com/OschAI/VisioFirm@release/2.0.0
 
 jobs:
   lint:
-    name: Lint and format
+    name: Lint, types and imports
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RUFF: ruff==0.17.8
+      MYPY: mypy==2.5.0
+      IMPORT_LINTER: import-linter==2.18
+      VULTURE: vulture==2.16
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - run: pip install ruff==0.17.6
-      - run: ruff check --output-format=github .
-      - run: ruff format --check --diff .
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: astral-sh/setup-uv@v10.4.2
+        with: { python-version: '3.12', activate-environment: true }
+      - run: uv pip install -e . "$RUFF" "$MYPY" "$IMPORT_LINTER" "$VULTURE" types-PyYAML
+      - name: ruff check
+        run: ruff check --output-format=github .
+      - name: ruff format
+        if: ${{ !cancelled() }}
+        run: ruff format --check --diff .
+      - name: mypy
+        if: ${{ !cancelled() }}
+        run: mypy
+      - name: One-way imports
+        if: ${{ !cancelled() }}
+        run: lint-imports
+      - name: No dead code
+        if: ${{ !cancelled() }}
+        run: vulture
 
   tests:
     name: Tests (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         python: ['3.11', '3.12', '3.13']
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python }}
-      - run: pip install -e ".[test]"
-      # The end-to-end tests in tests/test_server.py start a VisioFirm 1.5
-      # server; they join this job once VisioFirm 1.5 is on PyPI.
-      - run: pytest -q tests/test_clients.py
+        # The version comes from the git tags.
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: astral-sh/setup-uv@v10.4.2
+        with: { python-version: '${{ matrix.python }}', activate-environment: true }
+      - run: uv pip install -e ".[test]" "$VISIOFIRM"
+      # Each worker starts a VisioFirm of its own, so a file stays with one.
+      - run: pytest -q -rs -n auto --dist loadfile --durations=10
 
   package:
     name: Package builds and installs
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - run: pip install build twine
-      - run: python -m build
-      - run: twine check --strict dist/*
-      - run: |
-          python -m venv /tmp/smoke
-          /tmp/smoke/bin/pip install dist/*.whl
-          /tmp/smoke/bin/visiofirm-mcp --version
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: astral-sh/setup-uv@v10.4.2
+        with: { python-version: '3.12' }
+      - run: uv build
+      - run: uvx twine==7.0.0 check --strict dist/*
+      - run: uvx --from dist/*.whl visiofirm-mcp --version
