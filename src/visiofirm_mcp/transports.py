@@ -26,6 +26,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socket import socket
 from typing import TypeGuard
 
 from visiofirm_mcp.bridge import BridgeError, VisioFirm, connection
@@ -98,6 +99,12 @@ class HttpServer(ThreadingHTTPServer):
         # The one used last is at the end.
         self._clients: dict[str, _Client] = {}
         self._lock = threading.Lock()
+
+    def handle_error(self, request: socket | tuple[bytes, socket], client_address: object) -> None:
+        if isinstance(sys.exception(), ConnectionError):
+            logger.debug("%s left before its answer", client_address)
+        else:
+            super().handle_error(request, client_address)
 
     def connect(self, token: str) -> tuple[str, Session]:
         """A new session, once VisioFirm has accepted its token: a caller without one takes no room here.
@@ -265,7 +272,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _challenge(self) -> None:
         metadata = self._resource().rsplit("/mcp", 1)[0] + "/.well-known/oauth-protected-resource"
         challenge = {"WWW-Authenticate": f'Bearer resource_metadata="{metadata}"'}
-        self._send(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"}, challenge)
+        why = "VisioFirm accepts no request without an access token, nor one that is wrong, expired or revoked"
+        self._send(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized", "error_description": why}, challenge)
 
     def _refuse(self, status: int, code: int, message: str) -> None:
         self._send(status, reply(None, failure(code, message)))

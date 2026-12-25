@@ -30,6 +30,9 @@ For VisioFirm 2.0. Tools, commands, options and the configuration written for ea
   every Python from 3.11, not only the one that built it. On an older one it says so.
 - A comma before a bracket inside a text, such as `"*.{js,}"`, is kept when a configuration file is edited.
 - A tool name that is no address, or JSON nested too deep, gets an error instead of ending the server.
+- An answer of VisioFirm that is cut off is said to be that, and that the call may have run, not that VisioFirm
+  cannot be reached.
+- The shared server's 401 says why, and a client that leaves during its answer puts no traceback in the log.
 - Configuration files and messages are read as UTF-8 on Windows too.
 - Two first calls made at once open one agent session, so `undo_my_session` covers both.
 - An unknown agent, a missing program or an unreadable configuration file gives a message, not a traceback.

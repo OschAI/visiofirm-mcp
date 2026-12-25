@@ -67,6 +67,7 @@ def test_http_auth_and_sessions(visiofirm, http_server):
     # No token: 401 pointing at the protected-resource metadata, for OAuth clients.
     response = httpx.post(f"{http_server}/mcp", json=INIT)
     assert response.status_code == 401 and "resource_metadata" in response.headers["www-authenticate"]
+    assert "expired" in response.json()["error_description"]
     meta = httpx.get(f"{http_server}/.well-known/oauth-protected-resource").json()
     assert meta["authorization_servers"] == [visiofirm["url"]]
 
@@ -100,6 +101,23 @@ def test_http_auth_and_sessions(visiofirm, http_server):
     )
     # GET (server-initiated stream) is not offered.
     assert httpx.get(f"{http_server}/mcp").status_code == 405
+
+
+def test_a_client_that_leaves_during_its_answer_is_no_error(capfd):
+    text = [{"type": "text", "text": "x" * 5_000_000}]
+    with fake_visiofirm(agent__tools__ok={"content": text}) as (url, _), serving(url) as (address, server):
+        headers = {"Authorization": "Bearer vfp_x"}
+        headers["Mcp-Session-Id"] = httpx.post(f"{address}/mcp", json=INIT, headers=headers).headers["mcp-session-id"]
+        call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ok"}}
+        left = threading.Event()
+        ended = server.shutdown_request
+        server.shutdown_request = lambda request: (ended(request), left.set())
+        with httpx.stream("POST", f"{address}/mcp", json=call, headers=headers) as answer:
+            assert answer.status_code == 200
+        assert left.wait(10)
+        ping = {"jsonrpc": "2.0", "id": 4, "method": "ping"}
+        assert httpx.post(f"{address}/mcp", json=ping, headers=headers).json()["result"] == {}
+    assert "Traceback" not in capfd.readouterr().err
 
 
 def test_a_client_of_a_later_protocol_falls_back_over_http(visiofirm, http_server):

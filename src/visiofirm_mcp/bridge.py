@@ -102,6 +102,11 @@ class VisioFirm:
         headers = {"X-VisioFirm-Agent-Session": self.session_id} if self.session_id else {}
         try:
             response = self._client.request(method, path, headers=headers, json=body, timeout=timeout or self._timeout)
+        except (httpx.ReadError, httpx.ReadTimeout, httpx.RemoteProtocolError) as exc:
+            raise BridgeError(
+                f"The answer of VisioFirm at {self.url} was cut off: {exc}. It may have done what was asked, "
+                "so look before asking again."
+            ) from exc
         except httpx.HTTPError as exc:
             raise BridgeError(f"Cannot reach VisioFirm at {self.url}: {exc}") from exc
         if response.status_code >= 400:

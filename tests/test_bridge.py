@@ -36,6 +36,16 @@ def test_another_server_at_the_address_is_said():
         VisioFirm("http://vf.test", "vfp_x", transport=transport).tools()
 
 
+@pytest.mark.parametrize("broken", [httpx.RemoteProtocolError, httpx.ReadError, httpx.ReadTimeout])
+def test_an_answer_cut_off_says_that_the_call_may_have_run(broken):
+    def visiofirm(request: httpx.Request) -> httpx.Response:
+        raise broken("peer closed connection")
+
+    vf = VisioFirm("http://vf.test", "vfp_x", transport=httpx.MockTransport(visiofirm))
+    with pytest.raises(BridgeError, match=r"was cut off.*may have done"):
+        vf.call("commit", {})
+
+
 def test_closing_one_caller_leaves_a_shared_connection_open():
     class Counted(httpx.MockTransport):
         closed = 0
