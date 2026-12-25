@@ -177,6 +177,7 @@ def test_cli_install_all_and_dry_run(home, capsys):
     (home / ".hermes").mkdir()
     assert main(["install", "qwen-code", "--url", URL, "--api-key", KEY, "--dry-run", "--json"]) == 0
     dry = json.loads(capsys.readouterr().out)
+    assert KEY not in dry[0]["message"] and "<API_KEY>" in dry[0]["message"]
     assert dry[0]["dry_run"] and "mcpServers" in dry[0]["message"] and not (home / ".qwen/settings.json").exists()
     assert main(["install", "--all", "--url", URL, "--api-key", KEY, "--json"]) in (0, 1)
     done = {r["client"]: r for r in json.loads(capsys.readouterr().out)}
@@ -281,7 +282,7 @@ def test_clients_listing(home, capsys):
     }
     assert expected == set(found)
     assert all(found[c]["snippet"] for c in expected)
-    assert "claude mcp add" in found["claude-code"]["snippet"] and KEY in found["claude-code"]["snippet"]
+    assert "claude mcp add" in found["claude-code"]["snippet"] and "<API_KEY>" in found["claude-code"]["snippet"]
 
 
 def test_bundle(tmp_path):
@@ -378,3 +379,14 @@ def test_uvx_really_runs_the_server_from_git(tmp_path):
     assert done.returncode == 0, done.stderr[-800:]
     # Built from the last commit, which may be newer than the copy installed here.
     assert re.fullmatch(r"\d+\.\d+\.\d+(\.dev\d+\+g\w+)?", done.stdout.strip())
+
+
+@pytest.mark.parametrize("command", [["install", "--all", "--dry-run"], ["clients", "--json"], ["clients"]])
+@pytest.mark.parametrize("where", [["--url", URL], ["--remote-url", "https://vf.test/mcp"]], ids=["local", "remote"])
+def test_what_is_only_shown_never_holds_the_key(home, capsys, monkeypatch, command, where):
+    """A preview is pasted into tickets and films; the key comes from the environment, so nobody typed it there."""
+    (home / ".qwen").mkdir()
+    monkeypatch.setenv("VISIOFIRM_API_KEY", KEY)
+    main([*command, *where])
+    shown = capsys.readouterr()
+    assert shown.out and KEY not in shown.out + shown.err

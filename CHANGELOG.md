@@ -28,6 +28,7 @@ For VisioFirm 2.0. Tools, commands, options and the configuration written for ea
 
 ### Fixed
 
+- `install --dry-run` and `clients --json` show `<API_KEY>` in place of your key, which they printed in full.
 - `visiofirm-mcp bundle` works where Python has no pip, as in uv's environments, and the bundle runs on
   every Python from 3.11, not only the one that built it. On an older one it says so.
 - A comma before a bracket inside a text, such as `"*.{js,}"`, is kept when a configuration file is edited.

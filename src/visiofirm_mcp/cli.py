@@ -165,6 +165,10 @@ def _serve_http(args: argparse.Namespace) -> int:
     return 0
 
 
+# In place of the key wherever a setup is only shown: that is copied into tickets and recordings.
+KEY_NOT_SHOWN = "<API_KEY>"
+
+
 def _launch(args: argparse.Namespace, api_key: str) -> Launch:
     return launch_for(
         args.url,
@@ -189,7 +193,7 @@ def _install(args: argparse.Namespace) -> int:
     targets = [client for client in clients.CLIENTS if client.detect()] if args.all else [clients.find(args.client)]
     if not targets:
         return _fail("No supported MCP client detected on this machine.", 1)
-    launch = _launch(args, args.api_key or "")
+    launch = _launch(args, KEY_NOT_SHOWN if args.api_key and args.dry_run else args.api_key or "")
     results = [_install_one(client, launch, dry_run=args.dry_run) for client in targets]
     if args.json:
         print(json.dumps([found for _, found in results]))
@@ -219,7 +223,7 @@ def _uninstall(args: argparse.Namespace) -> int:
 
 
 def _clients(args: argparse.Namespace) -> int:
-    found = clients.describe(_launch(args, args.api_key or "<API_KEY>"))
+    found = clients.describe(_launch(args, KEY_NOT_SHOWN))
     if args.json:
         print(json.dumps(found))
     else:
