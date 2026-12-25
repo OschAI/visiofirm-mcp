@@ -60,8 +60,8 @@ def test_stdio_tools_end_to_end(visiofirm):
         assert images and images[0].mime_type == "image/jpeg"
         assert base64.b64decode(images[0].data)[:2] == b"\xff\xd8"
 
-        dry = await session.call_tool("discard_predictions", {"project": project, "image": "m0.png"})
-        assert "dry run" in dry.content[0].text.lower() or "would" in dry.content[0].text.lower()
+        dry = await session.call_tool("discard_predictions", {"project": project, "images": ["m0.png"]})
+        assert dry.structured_content["dry_run"] and dry.structured_content["would_delete"] == 1
         bad = await session.call_tool("get_annotations", {"project": project, "image": "missing.png"})
         assert bad.is_error
         with pytest.raises(MCPError, match="Unknown tool: no_such_tool"):

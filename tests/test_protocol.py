@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import httpx
+import pytest
+from fake_visiofirm import fake_visiofirm
 
 from visiofirm_mcp.bridge import VisioFirm
 from visiofirm_mcp.protocol import Session
@@ -29,6 +31,24 @@ def test_protocol_edge_cases(visiofirm):
     for params in ({"name": "detect", "arguments": [1]}, [1]):
         wrong = session.handle({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": params})
         assert wrong["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize(
+    "said,hint",
+    [
+        ({"destructive": False, "asks_first": True}, True),
+        ({"destructive": True, "asks_first": True}, True),
+        ({"destructive": False, "asks_first": False}, False),
+        # A VisioFirm from before asks_first.
+        ({"destructive": True}, True),
+        ({"destructive": False}, False),
+    ],
+)
+def test_the_client_is_told_which_tools_to_ask_about(said, hint):
+    with fake_visiofirm(agent__tools=[{"name": "update_task", "scope": "write", **said}]) as (url, _):
+        session = Session(VisioFirm(url, "vfp_x"), track_session=False)
+        [listed] = session.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+    assert listed["annotations"]["destructiveHint"] is hint
 
 
 def test_a_tool_new_to_visiofirm_is_listed_and_called():

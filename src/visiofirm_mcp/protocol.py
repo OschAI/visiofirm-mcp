@@ -207,7 +207,7 @@ class Session:
             described["annotations"] = {
                 "title": tool.name.replace("_", " ").capitalize(),
                 "readOnlyHint": tool.read_only,
-                "destructiveHint": tool.destructive,
+                "destructiveHint": tool.asks_first,
                 "idempotentHint": tool.read_only,
                 "openWorldHint": False,
             }

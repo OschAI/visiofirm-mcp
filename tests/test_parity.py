@@ -67,7 +67,7 @@ def test_every_tool_of_the_assistant_reaches_an_mcp_client(visiofirm, key, admin
             tool["description"],
             tool["input_schema"],
             tool["scope"] == "read",
-            tool["destructive"],
+            tool["asks_first"],
         )
         for name, tool in defined.items()
         if administers or not tool["admin"]

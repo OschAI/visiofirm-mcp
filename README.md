@@ -17,7 +17,9 @@ already use: Claude Code, Codex, Gemini CLI, Cursor, VS Code and any other
 - **Uses VisioFirm's models.** The agent runs the detector and segmenter with any prompt.
 - **A person stays in charge.** The agent writes predictions for review, and final annotations only when
   you ask for them. Whatever deletes, invites or sends data out is a dry run until it is confirmed, every
-  edit is credited to the agent, and a whole session can be undone.
+  edit is credited to the agent, and a whole session can be undone. Your client sees which tools VisioFirm's
+  own assistant would ask you about first, marked destructive, so one that asks before such a tool shows you
+  the call and waits for your yes.
 - **Keeps your credentials out of it.** No tool makes or shows a password, a token or a webhook's signing
   secret, or changes how an account signs in.
 - **Always current.** The tools come from VisioFirm itself, so a VisioFirm upgrade brings new tools

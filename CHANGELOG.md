@@ -19,6 +19,9 @@ For VisioFirm 2.0. Tools, commands, options and the configuration written for ea
   session too.
 - The shared server no longer lends its own token (`serve --http --api-key`) to a web page: a request with an
   `Origin` has to bring its own. It warns when it lends one on an address others can reach.
+- A tool that VisioFirm's own assistant asks a person about first, such as one that changes a project's
+  settings, is marked destructive (`destructiveHint`), and not only one that deletes or replaces. With a
+  VisioFirm that does not say which those are, the marks are as before.
 - `serve --http --no-session` is followed; it was ignored.
 
 ### Fixed

@@ -37,7 +37,7 @@ class Tool:
     description: str
     input_schema: JsonObject
     read_only: bool
-    destructive: bool
+    asks_first: bool  # a person should agree before it runs
 
     @classmethod
     def read(cls, value: object) -> Tool:
@@ -48,7 +48,8 @@ class Tool:
             description=str(found.get("description") or ""),
             input_schema=json_object(schema, "A tool's input schema"),
             read_only=found.get("scope") == "read",
-            destructive=bool(found.get("destructive")),
+            # A VisioFirm without ``asks_first`` says only which tools delete or replace.
+            asks_first=bool(found.get("asks_first", found.get("destructive"))),
         )
 
     @property
