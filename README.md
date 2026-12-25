@@ -21,7 +21,8 @@ already use: Claude Code, Codex, Gemini CLI, Cursor, VS Code and any other
   own assistant would ask you about first, marked destructive, so one that asks before such a tool shows you
   the call and waits for your yes.
 - **Keeps your credentials out of it.** No tool makes or shows a password, a token or a webhook's signing
-  secret, or changes how an account signs in.
+  secret, or changes how an account signs in. The admin console's tools stay hidden until an administrator
+  switches on **Agents may use admin tokens** there.
 - **Always current.** The tools come from VisioFirm itself, so a VisioFirm upgrade brings new tools
   without updating this package.
 

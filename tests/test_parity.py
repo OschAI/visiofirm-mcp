@@ -54,9 +54,21 @@ def test_every_tool_the_instructions_name_exists(visiofirm):
     assert not sorted(_named_tools(INSTRUCTIONS) - served), "the instructions name tools VisioFirm does not serve"
 
 
-@pytest.mark.parametrize("key,administers", [("key", True), ("other_key", False)])
-def test_every_tool_of_the_assistant_reaches_an_mcp_client(visiofirm, key, administers):
-    """Name, description, arguments and hints; an administrator's tools only for one."""
+@pytest.fixture
+def agents_may(visiofirm, request):
+    """Whether agents may administer: an administrator says so in the admin console."""
+    setting = "/admin/settings/agents-administer"
+    assert visiofirm["api"].put(setting, json={"enabled": request.param}).status_code == 200
+    yield request.param
+    assert visiofirm["api"].put(setting, json={"enabled": False}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "key,agents_may", [("key", True), ("key", False), ("other_key", True)], indirect=["agents_may"]
+)
+def test_every_tool_of_the_assistant_reaches_an_mcp_client(visiofirm, key, agents_may):
+    """Name, description, arguments and hints; an administrator's tools only for one, when agents may use them."""
+    administers = agents_may and key == "key"
     ran = subprocess.run(
         [visiofirm["python"], "-c", DEFINED], env=visiofirm["env"], capture_output=True, text=True, check=True
     )

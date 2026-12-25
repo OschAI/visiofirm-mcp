@@ -23,6 +23,8 @@ For VisioFirm 2.0. Tools, commands, options and the configuration written for ea
   settings, is marked destructive (`destructiveHint`), and not only one that deletes or replaces. With a
   VisioFirm that does not say which those are, the marks are as before.
 - `serve --http --no-session` is followed; it was ignored.
+- The tools of the admin console are listed only when an administrator switched on **Agents may use admin
+  tokens** in VisioFirm's admin console: an administrator's token alone does not bring them.
 
 ### Fixed
 
