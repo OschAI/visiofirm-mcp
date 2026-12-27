@@ -19,8 +19,7 @@ defaults:
     shell: bash
 
 env:
-  # The VisioFirm the tests start: the only place that names it. The branch release/2.0.0 does not
-  # exist until VisioFirm's release is prepared, and the tests job fails until then.
+  # The VisioFirm the tests start: the only place that names it.
   # Once 2.0.0 is on PyPI: "visiofirm==2.0.*"
   VISIOFIRM: visiofirm @ git+https://github.com/OschAI/VisioFirm@release/2.0.0
 
